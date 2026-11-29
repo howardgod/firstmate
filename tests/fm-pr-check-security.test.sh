@@ -773,11 +773,10 @@ test_invalid_entrypoints_have_zero_side_effects() {
 # config line is given; an empty one leaves the config absent.
 write_verdict_case() {
   local dir=$1 require=$2 code=$3 config=${4-STUB}
-  local -a extra=()
-  [ "$require" = 0 ] || extra=("require_verdict=1")
   fm_write_meta "$dir/home/state/task-a.meta" \
     "window=firstmate:fm-task-a" "endpoint_task_id=task-a" "worktree=$dir/wt" \
-    "project=$dir/project" "kind=ship" "mode=no-mistakes" "${extra[@]}"
+    "project=$dir/project" "kind=ship" "mode=no-mistakes"
+  [ "$require" = 0 ] || printf 'require_verdict=1\n' >> "$dir/home/state/task-a.meta"
   cat > "$dir/verdict-check" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$dir/verdict.log"

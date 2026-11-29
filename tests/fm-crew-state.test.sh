@@ -2674,9 +2674,9 @@ test_external_review_done_reads_ready() {
   pass "forge=external: an uploaded review reads done, and a PR report reads blocked with the gate's reason"
 }
 
-# --require-verdict: a ready report reads blocked with the check's own reason
-# while bin/fm-pr-check.sh's verdict check refuses the PR, and reads done again
-# once a later registration's check passes. The real registration runs against
+# --require-verdict: a ready report reads blocked until it is registered, then
+# with the check's own reason while bin/fm-pr-check.sh's verdict check refuses
+# the PR, and reads done once a later registration's check passes. The real registration runs against
 # a stub check command; gh is a failing stub so no forge is reached.
 test_verdict_refusal_reads_blocked_until_a_pass() {
   reset_fakes
@@ -2700,6 +2700,9 @@ SH
     "kind=ship" "mode=direct-PR" "harness=claude" "require_verdict=1"
   printf 'done: PR %s\n' "$url" > "$d/state/verdict.status"
   arm_idle_record "$d/state" verdict
+  out=$(run_crew_state "$d" verdict)
+  assert_contains "$out" "state: blocked" "a ready report never put through the verdict check must not read done"
+  assert_contains "$out" "not yet through the verdict check" "the unregistered read must say the check has not run"
   register() {
     PATH="$d/fakebin:$PATH" FM_ROOT_OVERRIDE="$d/root" FM_HOME="$d" FM_STATE_OVERRIDE="$d/state" \
       FM_CONFIG_OVERRIDE="$d/config" FM_DATA_OVERRIDE="$d/data" \
@@ -2715,7 +2718,7 @@ SH
   out=$(register) || fail "a passing verdict check was refused: $out"
   out=$(run_crew_state "$d" verdict)
   assert_contains "$out" "state: done" "a passing verdict must clear the block"
-  pass "--require-verdict: a refused verdict check reads blocked with its reason, and a later pass reads done"
+  pass "--require-verdict: an unchecked or refused ready report reads blocked with its reason, and a passing check reads done"
 }
 
 # (f) no run for this crew + a busy pane -> working via pane

@@ -104,7 +104,8 @@
 # fixed line "Verdict requirement: required", which bin/fm-spawn.sh requires to
 # agree with its own --require-verdict, and tells the worker where a passing
 # verdict for the PR's current patch must exist. Ship-only, and refused on
-# local-only, which opens no PR.
+# local-only, which opens no PR, and with --forge external, whose review never
+# passes through PR registration.
 # --project <dir> is the task's project directory, used to detect when a ship
 # brief would publish to firstmate's own repository: for such a task this
 # scaffold refuses a publishing mode that the home's role or recorded consent
@@ -378,6 +379,9 @@ if [ "$KIND" != ship ]; then
   }
 elif [ "$REQUIRE_VERDICT" -eq 1 ] && [ "$MODE" = local-only ]; then
   echo "error: --require-verdict needs a PR to check, and local-only opens none; drop it or choose a PR delivery mode" >&2
+  exit 1
+elif [ "$REQUIRE_VERDICT" -eq 1 ] && [ "$FORGE" = external ]; then
+  echo "error: --require-verdict is refused with --forge external, whose review never passes through the PR registration that runs the verdict check" >&2
   exit 1
 fi
 if [ "$UPSTREAM_CONSENT_SET" -eq 1 ]; then

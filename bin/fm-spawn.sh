@@ -67,7 +67,8 @@
 #   disagrees with the flag in either direction about the fixed
 #   "Verdict requirement: required" line bin/fm-brief.sh --require-verdict writes.
 #   It is recorded as require_verdict=1 in state/<id>.meta, which a relaunch
-#   reuses; it is refused on scouts, secondmates, local-only, and relaunches.
+#   reuses; it is refused on scouts, secondmates, local-only, a forge=external
+#   project (its review never passes through PR registration), and relaunches.
 #   Ship/scout launches always put fm-dod-lib.sh's current worker role scope
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
@@ -4697,6 +4698,10 @@ if [ "$KIND" = ship ]; then
   if [ "$STANDING_FORGE" = external ]; then
     if [ "$YOLO" = on ]; then
       echo "error: --yolo on is refused for $ID: $PROJ_NAME is registered forge=external, where firstmate can neither observe nor perform the review tool's approval or merge; spawn with --yolo off" >&2
+      exit 1
+    fi
+    if [ "$REQUIRE_VERDICT" = 1 ]; then
+      echo "error: --require-verdict is refused for $ID: $PROJ_NAME is registered forge=external, whose review is recorded by bin/fm-review-check.sh, never through the PR registration that runs the verdict check; spawn without --require-verdict" >&2
       exit 1
     fi
     fm_external_review_adapter_body "$CONFIG" >/dev/null || exit 1

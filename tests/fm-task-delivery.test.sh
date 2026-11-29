@@ -1740,7 +1740,7 @@ EOF
   grep -qx 'Verdict requirement: required' "$brief" || fail "the brief did not record the verdict requirement"
   assert_grep "only once a passing verdict for the PR's current patch exists under \`$home/data/verdict-a1/verdicts/<pr-number>/\`" \
     "$brief" "the brief did not tell the worker where its verdict must exist"
-  for args in "--scout --require-verdict" "--mode local-only --require-verdict"; do
+  for args in "--scout --require-verdict" "--mode local-only --require-verdict" "--mode direct-PR --forge external --require-verdict"; do
     # shellcheck disable=SC2086 # The flags are a word list.
     out=$(FM_HOME="$home" "$BRIEF" verdict-r1 proj $args 2>&1)
     status=$?

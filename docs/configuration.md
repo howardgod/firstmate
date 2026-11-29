@@ -978,9 +978,11 @@ The optional local, gitignored `config/verdict-check` file names the command tha
 Its first line is the command: an absolute path, optionally followed by fixed arguments, split on whitespace with no shell quoting or expansion.
 `bin/fm-pr-check.sh` runs it as `<command> <task worktree> <pr-number> <data>/<task-id>/verdicts` before it records the PR, where `<data>` is this home's `data/` directory.
 Exit 0 registers the PR as usual.
-Any other exit, or a run longer than 120 seconds, refuses the registration and reports the first non-blank line the command wrote to stderr as the reason, and `bin/fm-crew-state.sh` then reads the task's ready report as blocked with that reason until a later registration passes.
+Any other exit, or a run longer than 120 seconds, refuses the registration and reports the first non-blank line the command wrote to stderr as the reason.
+Until a registration passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.
 Firstmate stays generic: it never reads the verdict files itself, so what a passing verdict means is entirely the configured command's decision.
 Only tasks spawned with `--require-verdict` (scaffolded with `bin/fm-brief.sh --require-verdict`, recorded as `require_verdict=1` in the task metadata and kept by a relaunch) run the check; every other task is unaffected.
+The flag is refused on `local-only` and on a `forge=external` project, whose ready reports never pass through PR registration.
 A `--require-verdict` spawn is refused when the file is missing or blank, and a registration for such a task is refused the same way if the file has been removed since.
 The merge-time re-record in `bin/fm-pr-merge.sh` does not run the check.
 The file is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.

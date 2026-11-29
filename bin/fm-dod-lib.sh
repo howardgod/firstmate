@@ -1103,6 +1103,27 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
   fm_dod_named_head_on_surviving_ref "$@"
 }
 
+# 0 when a ship spawned with --require-verdict (require_verdict=1 in <meta>)
+# has a ready report its verdict gate has not yet passed, with a one-line
+# reason on stdout: the reason bin/fm-pr-check.sh recorded in
+# <state>/<id>.verdict-refused when its last check refused, or, when no pr= is
+# recorded yet, that the report has not been through registration. 1 for every
+# other task, and for a flagged task whose registration passed. Readers that
+# report a ready outcome (bin/fm-crew-state.sh, bin/fm-inactive-reconcile.sh)
+# call this so a flagged report is never read as ready before the gate passes.
+fm_dod_verdict_pending() {  # <meta> <state> <id>
+  local meta=$1 refused="$2/$3.verdict-refused"
+  [ "$(fm_dod_meta_value "$meta" kind)" != scout ] || return 1
+  [ "$(fm_dod_meta_value "$meta" require_verdict)" = 1 ] || return 1
+  if [ -f "$refused" ]; then
+    printf 'verdict check refused %s: %s\n' "$(fm_dod_meta_value "$refused" url)" "$(fm_dod_meta_value "$refused" reason)"
+    return 0
+  fi
+  [ -z "$(fm_dod_meta_value "$meta" pr)" ] || return 1
+  printf '%s\n' "ready report not yet through the verdict check; register it with bin/fm-pr-check.sh"
+  return 0
+}
+
 # 0 when <line> is not a ship done: to gate, when the task's meta records
 # forge=external and fm_dod_accept_external_review_done accepts it, or, after a
 # no-mistakes done that is not its ready report is refused outright, when it
