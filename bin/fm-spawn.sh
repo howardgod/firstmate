@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--require-verdict] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--require-verdict] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-preset <name>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-preset <name>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -563,6 +563,16 @@
 #   relaunch reuses the recorded entry unless --account moves it. Without the
 #   list, --account refuses and nothing else changes. docs/configuration.md
 #   "Several Claude accounts" owns the contract.
+# Launch preset (config/launch-presets/<name>.json, --launch-preset <name>):
+#   Opt-in, Claude-only, and chosen per ship or scout spawn. The named preset
+#   adds claude arguments, environment, PATH directories, and settings to that
+#   one worker's launch; without the flag every launch is unchanged. The
+#   preset is recorded as launch_preset= in the task record and on the spawned
+#   line. A relaunch that stays on claude re-reads and replays it, a harness
+#   change drops it, and --relaunch refuses the flag itself.
+#   bin/fm-launch-preset-lib.sh owns the schema, the rules by which
+#   firstmate's own flags, settings, and environment win, and every refusal;
+#   docs/configuration.md "Launch presets" owns the operator contract.
 # Per-secondmate omp profile (config/secondmate-accounts/<id>/omp-profile):
 #   Opt-in, and read only for a local secondmate's own omp agent;
 #   bin/fm-omp-profile-lib.sh owns the file and its refusals. A pinned launch
@@ -572,6 +582,10 @@
 #   relaunch, and recovery re-reads the file; an absent file changes nothing.
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
+#     __CLAUDEPRESETARGS__ the launch preset's quoted claude arguments
+#                  (bin/fm-launch-preset-lib.sh; supplies its own trailing
+#                  space, empty without --launch-preset), placed first so an
+#                  option with an optional value cannot swallow the prompt
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
@@ -777,7 +791,7 @@
 # keeps no data/backlog.md. A configured non-markdown adapter remains
 # active without a markdown file; any active automatic backend without
 # compatible tasks-axi refuses before creating lifecycle state.
-# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path> [account=...] [gateway=cliproxy]
+# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path> [account=...] [gateway=cliproxy] [launch_preset=<name>]
 # A ship task records the explicit mode/yolo it was passed; a secondmate spawn records
 # mode=secondmate, yolo=off, home=, and projects=; a scout records neither, and both the
 # success line and state/<id>.meta omit them.

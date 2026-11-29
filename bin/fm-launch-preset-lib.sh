@@ -1,58 +1,36 @@
 #!/usr/bin/env bash
 # fm-launch-preset-lib.sh - the single owner of the opt-in per-spawn launch
-# preset for Claude Code workers: the preset file, its schema, every refusal,
-# which preset arguments firstmate's own flags replace, and how a preset's
-# arguments, environment, and settings are rendered into the launch.
+# preset for Claude Code workers: reading config/launch-presets/<name>.json,
+# every refusal, which preset arguments firstmate's own flags replace, and how
+# a preset's arguments, environment, and settings are rendered into the launch.
 #
 # docs/configuration.md "Launch presets (config/launch-presets)" owns the
-# operator-facing contract. Sourced by bin/fm-spawn.sh and bin/fm-control.sh,
-# after bin/fm-claude-gateway-lib.sh and bin/fm-worker-account-lib.sh, whose
-# environment lists the reserved-name check below reads.
+# operator-facing contract: the file schema, the rules by which firstmate's
+# launch wins, and what is refused. Sourced by bin/fm-spawn.sh and
+# bin/fm-control.sh, after bin/fm-claude-gateway-lib.sh and
+# bin/fm-worker-account-lib.sh, whose environment lists the reserved-name
+# check below reads.
 #
-# A preset is config/launch-presets/<name>.json in the launching home, chosen
-# for one ship or scout with `fm-spawn.sh --launch-preset <name>`. It is a JSON
-# object with these optional keys and no others:
-#   args              array of strings: extra `claude` arguments, each one
-#                     literal word, placed right after `claude` and before
-#                     every flag firstmate passes
-#   env               object of NAME -> string: literal environment for the
-#                     `claude` process only
-#   path_prepend      array of absolute directories put in front of the pane's
-#                     own PATH for the `claude` process only
-#   settings_command  array of strings: an argv run without a shell at every
-#                     launch; its stdout must be one JSON object of Claude Code
-#                     settings. The first word is an absolute path to an
-#                     executable file, or a bare name found on PATH
-# No value is ever evaluated as shell text. Every string must be free of
-# control characters, because the launch is one command line.
-#
-# Firstmate's launch wins over the preset:
-#   - Settings: Claude Code takes one --settings value, so firstmate merges the
-#     settings_command output beneath its own worker settings (and beneath the
-#     gateway settings on a gateway launch) and passes the one merged value. A
-#     key both name keeps firstmate's value.
-#   - Replaced flags: an `args` entry naming a flag firstmate passes itself is
-#     left out of the launch and named on stderr. --permission-mode,
-#     --dangerously-skip-permissions, and --allow-dangerously-skip-permissions
-#     are always firstmate's (config/claude-permission-mode); --model and
-#     --effort are firstmate's only when the launch passes them, so a preset
-#     may carry a default model that an explicit `--model` replaces.
-#   - Refused flags: --settings and --append-system-prompt are refused in
-#     `args`, because firstmate always passes each and Claude Code keeps only
-#     one, so a preset copy would be lost silently. Use settings_command and
-#     --append-system-prompt-file, which combine with firstmate's values.
-#   - Environment: a name firstmate sets or clears on a Claude launch is
-#     refused (fm_launch_preset_env_reserved below): FM_*, GIT_CONFIG_*, PATH
-#     (use path_prepend), and the listed names.
-# `args` come before firstmate's flags so an option with an optional value,
-# such as --remote-control, can never swallow the launch prompt.
-#
-# Refusals (all before any endpoint, worktree, or record exists, and before a
-# relaunch stops the running agent): a harness other than claude, a raw launch
-# command, a --secondmate spawn, backend t3code (T3 starts the agent itself),
-# a malformed name, a missing or unreadable file, a schema violation, a
-# refused flag or reserved environment name, jq absent, and a settings_command
-# that cannot run, exits nonzero, or prints anything but one JSON object.
+# Mechanics this library adds to that contract:
+#   - No preset value is ever evaluated as shell text. Arguments and
+#     environment values are single-quoted into the launch line, and
+#     settings_command is an argv run directly, never through a shell; a bare
+#     first word is resolved with `type -P`, so it can only name a file on
+#     PATH, never a shell builtin or function.
+#   - `args` are rendered before every flag firstmate passes, so an option
+#     with an optional value, such as --remote-control, is always followed by
+#     a flag and can never swallow the launch prompt.
+#   - The environment is rendered as assignments in front of the `claude`
+#     command, so it reaches that process only and nothing is exported into
+#     the pane shell. Firstmate's own `env -u` and assignments follow it, and
+#     the names it sets earlier on the line are refused outright
+#     (fm_launch_preset_env_reserved).
+#   - The settings_command output is merged with jq's recursive `*`, the
+#     firstmate settings on the right, so a key both name keeps firstmate's
+#     value.
+#   - Every check runs before any endpoint, worktree, or record exists, and
+#     bin/fm-control.sh runs the same checks before a relaunch stops the
+#     running agent.
 
 # Environment names a preset may not set, beyond the FM_* and GIT_CONFIG_*
 # patterns and the gateway and account lists the check appends.
