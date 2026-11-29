@@ -2674,6 +2674,53 @@ test_external_review_done_reads_ready() {
   pass "forge=external: an uploaded review reads done, and a PR report reads blocked with the gate's reason"
 }
 
+# --require-verdict: a ready report reads blocked until it is registered, then
+# with the check's own reason while bin/fm-pr-check.sh's verdict check refuses
+# the PR, and reads done once a later registration's check passes. The real registration runs against
+# a stub check command; gh is a failing stub so no forge is reached.
+test_verdict_refusal_reads_blocked_until_a_pass() {
+  reset_fakes
+  local d url=https://github.com/o/r/pull/9 out
+  d=$(new_case verdict-gate)
+  make_repo_on_branch "$d/wt" fm/verdict
+  make_fakebin "$d" >/dev/null
+  printf '#!/bin/sh\nexit 1\n' > "$d/fakebin/gh"
+  mkdir -p "$d/config" "$d/data" "$d/root/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$d/root/bin/fm-guard.sh"
+  cat > "$d/verdict-check" <<SH
+#!/bin/sh
+[ -e "$d/verdict-pass" ] && exit 0
+echo 'FAIL on this patch; change the code before re-verifying' >&2
+exit 1
+SH
+  chmod +x "$d/fakebin/gh" "$d/root/bin/fm-guard.sh" "$d/verdict-check"
+  printf '%s\n' "$d/verdict-check" > "$d/config/verdict-check"
+  fm_write_meta "$d/state/verdict.meta" \
+    "window=fm:fm-verdict" "worktree=$d/wt" "project=$d/wt" \
+    "kind=ship" "mode=direct-PR" "harness=claude" "require_verdict=1"
+  printf 'done: PR %s\n' "$url" > "$d/state/verdict.status"
+  arm_idle_record "$d/state" verdict
+  out=$(run_crew_state "$d" verdict)
+  assert_contains "$out" "state: blocked" "a ready report never put through the verdict check must not read done"
+  assert_contains "$out" "not yet through the verdict check" "the unregistered read must say the check has not run"
+  register() {
+    PATH="$d/fakebin:$PATH" FM_ROOT_OVERRIDE="$d/root" FM_HOME="$d" FM_STATE_OVERRIDE="$d/state" \
+      FM_CONFIG_OVERRIDE="$d/config" FM_DATA_OVERRIDE="$d/data" \
+      "$ROOT/bin/fm-pr-check.sh" verdict "$url" 2>&1
+  }
+  out=$(register) && fail "a refused verdict check registered the PR"
+  assert_contains "$out" "verdict check refused $url: FAIL on this patch" "the refusal must carry the check's reason"
+  out=$(run_crew_state "$d" verdict)
+  assert_contains "$out" "state: blocked" "a refused verdict must read the ready report as blocked"
+  assert_contains "$out" "verdict check refused $url: FAIL on this patch; change the code before re-verifying" \
+    "the blocked read must carry the check's reason"
+  : > "$d/verdict-pass"
+  out=$(register) || fail "a passing verdict check was refused: $out"
+  out=$(run_crew_state "$d" verdict)
+  assert_contains "$out" "state: done" "a passing verdict must clear the block"
+  pass "--require-verdict: an unchecked or refused ready report reads blocked with its reason, and a passing check reads done"
+}
+
 # (f) no run for this crew + a busy pane -> working via pane
 test_no_run_busy_pane() {
   reset_fakes
@@ -6844,6 +6891,7 @@ test_merged_pr_reads_done_under_captured_meta
 test_no_mistakes_done_before_validation_is_blocked
 test_moved_remote_branch_without_named_head_is_blocked
 test_external_review_done_reads_ready
+test_verdict_refusal_reads_blocked_until_a_pass
 test_no_run_busy_pane
 test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working

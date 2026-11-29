@@ -180,6 +180,26 @@ assert_meta_profile() {
   assert_grep "effort=$effort" "$meta" "meta missing effort=$effort"
 }
 
+# --require-verdict is recorded in the task record bin/fm-pr-check.sh's verdict
+# gate reads, and a spawn without it records nothing.
+test_require_verdict_is_recorded_in_the_task_record() {
+  local rec out status
+  rec=$(make_spawn_case require-verdict claude verdict-v1 verdict-v2)
+  read_case_record "$rec"
+  printf '/usr/local/bin/verify-check\n' > "$HOME_DIR/config/verdict-check"
+  printf '\nVerdict requirement: required\n' >> "$HOME_DIR/data/verdict-v1/brief.md"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" verdict-v1 "$PROJ_DIR" \
+    --mode direct-PR --yolo off --require-verdict)
+  status=$?
+  expect_code 0 "$status" "a --require-verdict spawn should launch"$'\n'"$out"
+  grep -qx 'require_verdict=1' "$HOME_DIR/state/verdict-v1.meta" || fail "the spawn did not record the verdict requirement"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" verdict-v2 "$PROJ_DIR" --mode direct-PR --yolo off)
+  status=$?
+  expect_code 0 "$status" "a spawn without --require-verdict should launch"$'\n'"$out"
+  assert_no_grep 'require_verdict=' "$HOME_DIR/state/verdict-v2.meta" "a spawn without the flag recorded a verdict requirement"
+  pass "fm-spawn: --require-verdict is recorded in the task record, and an unflagged spawn records none"
+}
+
 test_no_profile_keeps_claude_profile_defaults() {
   local rec id out status expected launch
   id=profile-off-z1
@@ -3241,6 +3261,7 @@ test_codex_permission_invalid_refuses_before_mutation
 test_codex_permission_does_not_change_other_harnesses
 test_launch_preserves_inherited_git_config
 test_worker_launch_delivers_role_scope
+test_require_verdict_is_recorded_in_the_task_record
 test_no_profile_keeps_claude_profile_defaults
 test_claude_launch_brief_publishes_record_doorbell
 test_claude_secondmate_launch_brief_publishes_into_its_own_home

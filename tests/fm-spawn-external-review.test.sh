@@ -103,7 +103,14 @@ test_spawn_refusals_before_launch() {
   sed -i.bak 's/^Delivery contract: mode=direct-PR forge=external$/Delivery contract: mode=direct-PR/' "$HOME_DIR/data/$id/brief.md"
   out=$(run_spawn "$id" --mode direct-PR --yolo off); status=$?
   refused_before_launch "$id" "a brief without forge=external" "forge mismatch" "$out" "$status"
-  pass "forge=external spawn: yolo, a missing adapter, an absent or aliasing backup, an overlapping prefix, and a forge mismatch all refuse before launch"
+
+  id=ext-verdict-r1
+  make_case verdict "$id"
+  printf '/usr/local/bin/verify-check\n' > "$HOME_DIR/config/verdict-check"
+  printf '\nVerdict requirement: required\n' >> "$HOME_DIR/data/$id/brief.md"
+  out=$(run_spawn "$id" --mode direct-PR --yolo off --require-verdict); status=$?
+  refused_before_launch "$id" "a --require-verdict spawn on forge=external" "--require-verdict is refused" "$out" "$status"
+  pass "forge=external spawn: yolo, a missing adapter, an absent or aliasing backup, an overlapping prefix, a forge mismatch, and a verdict requirement all refuse before launch"
 }
 
 test_spawn_installs_the_guard_and_records_the_task() {

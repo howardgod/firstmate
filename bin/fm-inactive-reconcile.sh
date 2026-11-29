@@ -17,7 +17,9 @@
 # carrying the child's recorded PR, delivery mode, merge posture, and scout
 # report pointer, without consulting fm-crew-state.sh. A ship `done:` is
 # published only when bin/fm-dod-lib.sh accepts the named head, so an
-# unpushed copy is not reported upstream as ready. The cadence path uses
+# unpushed copy is not reported upstream as ready, and, for a child spawned
+# with --require-verdict, only once its verdict gate has passed
+# (fm_dod_verdict_pending). The cadence path uses
 # fm-crew-state.sh, which applies the same gate: a no-mistakes done that is
 # not its ready report, or a ready or direct-PR/local-only done whose head
 # lives only in the disposable copy, reads blocked and is not a terminal
@@ -550,6 +552,11 @@ report_child_ledger_locked() { # <id> <meta>
     && ! fm_dod_accept_ship_done "$(meta_field "$meta" kind)" "$(meta_field "$meta" mode)" \
       "$(meta_field "$meta" worktree)" "$(meta_field "$meta" project)" "$last" \
       "$STATE" "$id" "$meta" meta-locked >/dev/null; then
+    return 0
+  fi
+  # A --require-verdict child's done is owed upward only once its verdict gate
+  # passes; bin/fm-pr-check.sh publishes the ready line itself at that point.
+  if [ "$state" = "done" ] && fm_dod_verdict_pending "$meta" "$STATE" "$id" >/dev/null; then
     return 0
   fi
   outcome_key="child-outcome-$id-$state-${fingerprint:0:8}"

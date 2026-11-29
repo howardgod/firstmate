@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--require-verdict] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
@@ -60,6 +60,15 @@
 #   base_branch= in state/<id>.meta, which a relaunch reuses and later review and
 #   cleanup read; it is refused on secondmates and relaunches, and without it
 #   nothing changes.
+#   --require-verdict opts a ship whose mode opens a PR into the verdict gate:
+#   its ready report is registered only after this home's config/verdict-check
+#   command passes for the PR (bin/fm-pr-check.sh owns the gate). A fresh spawn
+#   refuses it when that config is missing or blank, and refuses a brief that
+#   disagrees with the flag in either direction about the fixed
+#   "Verdict requirement: required" line bin/fm-brief.sh --require-verdict writes.
+#   It is recorded as require_verdict=1 in state/<id>.meta, which a relaunch
+#   reuses; it is refused on scouts, secondmates, local-only, a forge=external
+#   project (its review never passes through PR registration), and relaunches.
 #   Ship/scout launches always put fm-dod-lib.sh's current worker role scope
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
@@ -1059,6 +1068,7 @@ BASE_BRANCH=
 BASE_BRANCH_SET=0
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
+REQUIRE_VERDICT=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
@@ -1152,6 +1162,7 @@ for a in "$@"; do
     KIND_SET=1
     ;;
   --relaunch) RELAUNCH=1 ;;
+  --require-verdict) REQUIRE_VERDICT=1 ;;
   --herdr-resume-lock-wait) HERDR_RESUME_LOCK_WAIT=1 ;;
   --harness) want_value=harness ;;
   --harness=*)
@@ -1350,6 +1361,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch reuses the task's recorded upstream consent; --upstream-consent cannot override it" >&2
     exit 1
   }
+  [ "$REQUIRE_VERDICT" -eq 0 ] || {
+    echo "error: --relaunch reuses the task's recorded verdict requirement; --require-verdict cannot override it" >&2
+    exit 1
+  }
 else
   # Delivery contract (AGENTS.md section 7). A ship task's mode and yolo are
   # firstmate's per-task decision, so they are required and closed-set validated
@@ -1393,6 +1408,18 @@ else
       }
       UPSTREAM_CONSENT=$(fm_role_scope_norm "$UPSTREAM_CONSENT")
     fi
+    if [ "$REQUIRE_VERDICT" -eq 1 ]; then
+      [ "$MODE" != local-only ] || {
+        echo "error: --require-verdict needs a PR to check, and local-only opens none; drop it or choose a PR delivery mode" >&2
+        exit 1
+      }
+      VERDICT_CHECK_WORDS=()
+      [ ! -f "$CONFIG/verdict-check" ] || read -r -a VERDICT_CHECK_WORDS < "$CONFIG/verdict-check" || true
+      [ "${#VERDICT_CHECK_WORDS[@]}" -gt 0 ] || {
+        echo "error: --require-verdict needs this home's verdict check command, but $CONFIG/verdict-check is missing or blank; write the command there (docs/configuration.md \"Verdict check\") or spawn without --require-verdict" >&2
+        exit 1
+      }
+    fi
   else
     [ "$MODE_SET" -eq 0 ] || {
       echo "error: --mode applies only to ship spawns; a scout delivers a report and a secondmate records its own fixed posture" >&2
@@ -1412,6 +1439,10 @@ else
     }
     [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || {
       echo "error: --upstream-consent applies only to ship spawns; a scout publishes nothing and a secondmate records no delivery contract" >&2
+      exit 1
+    }
+    [ "$REQUIRE_VERDICT" -eq 0 ] || {
+      echo "error: --require-verdict applies only to ship spawns; a scout and a secondmate open no PR of their own" >&2
       exit 1
     }
   fi
@@ -2257,6 +2288,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ "$YOLO_SET" -eq 0 ] || shared_args+=(--yolo "$YOLO")
   [ "$BRANCH_PREFIX_SET" -eq 0 ] || shared_args+=(--branch-prefix "$BRANCH_PREFIX")
   [ "$BASE_BRANCH_SET" -eq 0 ] || shared_args+=(--base-branch "$BASE_BRANCH")
+  [ "$REQUIRE_VERDICT" -eq 0 ] || shared_args+=(--require-verdict)
   [ "$HERDR_RESUME_LOCK_WAIT" -eq 0 ] || shared_args+=(--herdr-resume-lock-wait)
   [ "$ACCOUNT_SET" -eq 0 ] || shared_args+=(--account "$ACCOUNT_ARG")
   for pair in "${POS[@]}"; do
@@ -2695,6 +2727,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)
+  [ "$(fm_meta_get "$RELAUNCH_META" require_verdict)" != 1 ] || REQUIRE_VERDICT=1
   if [ "$KIND" = ship ]; then
     BRANCH=$(fm_meta_get "$RELAUNCH_META" branch)
     [ -n "$BRANCH" ] || BRANCH="fm/$ID"
@@ -4518,6 +4551,16 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: $BRIEF records a Base branch line but the spawn has no --base-branch; pass the brief's base with --base-branch or re-scaffold the brief without one" >&2
     exit 1
   fi
+  # bin/fm-brief.sh --require-verdict writes this fixed line; the brief and the
+  # flag must agree so the worker is told of every gate its ready report meets.
+  if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
+    BRIEF_VERDICT=0
+    ! grep -qxF 'Verdict requirement: required' "$BRIEF" || BRIEF_VERDICT=1
+    if [ "$BRIEF_VERDICT" != "$REQUIRE_VERDICT" ]; then
+      echo "error: verdict requirement mismatch for $ID: the brief $([ "$BRIEF_VERDICT" = 1 ] && echo records || echo lacks) 'Verdict requirement: required' but this spawn $([ "$REQUIRE_VERDICT" = 1 ] && echo passed || echo omitted) --require-verdict; correct the flag or re-scaffold the brief with bin/fm-brief.sh --require-verdict to match" >&2
+      exit 1
+    fi
+  fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
   SOURCE_BRIEF=$BRIEF
@@ -4655,6 +4698,10 @@ if [ "$KIND" = ship ]; then
   if [ "$STANDING_FORGE" = external ]; then
     if [ "$YOLO" = on ]; then
       echo "error: --yolo on is refused for $ID: $PROJ_NAME is registered forge=external, where firstmate can neither observe nor perform the review tool's approval or merge; spawn with --yolo off" >&2
+      exit 1
+    fi
+    if [ "$REQUIRE_VERDICT" = 1 ]; then
+      echo "error: --require-verdict is refused for $ID: $PROJ_NAME is registered forge=external, whose review is recorded by bin/fm-review-check.sh, never through the PR registration that runs the verdict check; spawn without --require-verdict" >&2
       exit 1
     fi
     fm_external_review_adapter_body "$CONFIG" >/dev/null || exit 1
@@ -7477,7 +7524,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort gateway gateway_provider opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict forge backup_remote backup_prefix model effort gateway gateway_provider opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7502,6 +7549,8 @@ preserve_relaunch_meta() {
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
+  # Read by bin/fm-pr-check.sh's verdict gate and bin/fm-crew-state.sh.
+  [ "$REQUIRE_VERDICT" = 0 ] || echo "require_verdict=1"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"

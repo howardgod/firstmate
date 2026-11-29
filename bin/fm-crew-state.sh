@@ -13,6 +13,8 @@
 # A ship `done:` is current-state done only when bin/fm-dod-lib.sh accepts it:
 # a no-mistakes done must be its ready report, and the named head must be
 # reachable outside the worker's disposable copy; otherwise blocked.
+# Any done reading of a task spawned with --require-verdict also reads blocked
+# until its verdict gate passes (emit() below).
 #
 # The determinism lives entirely here - run-step / pane / log reads, fixed
 # mapping logic, and terminal passed-run PR detail from bounded evidence only,
@@ -280,7 +282,15 @@ case "$FM_CREW_STATE_RUNS_LIMIT" in ''|*[!0-9]*) FM_CREW_STATE_RUNS_LIMIT=200 ;;
 SEP=' · '
 
 # Emit the one canonical line and exit 0. Detail is optional.
+# A done reading for a ship spawned with --require-verdict reads blocked until
+# its verdict gate passes (fm_dod_verdict_pending in bin/fm-dod-lib.sh), with
+# the pending reason as the detail, whichever source produced the reading.
 emit() {  # <state> <source> [detail]
+  local verdict_reason
+  if [ "$1" = "done" ] && [ "${KIND:-}" = ship ] \
+    && verdict_reason=$(fm_dod_verdict_pending "$META" "$STATE" "$ID"); then
+    set -- blocked "$2" "$verdict_reason"
+  fi
   local line="state: $1${SEP}source: $2"
   [ -n "${3:-}" ] && line="$line${SEP}$3"
   printf '%s\n' "$line"

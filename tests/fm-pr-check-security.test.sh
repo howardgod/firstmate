@@ -766,6 +766,77 @@ test_invalid_entrypoints_have_zero_side_effects() {
 # A draft cannot be merged, so arming a merge poll on one would wait for an event
 # that cannot occur. Only a positive draft reading refuses, and it refuses before
 # anything is recorded or armed; a ready or unreadable one arms as before.
+# write_verdict_case <dir> <require-verdict:0|1> <check-exit> [config-line]:
+# a no-mistakes task record, with require_verdict=1 when asked, and a stub
+# verdict check that logs its argv to <dir>/verdict.log, prints a reason line on
+# stderr, and exits <check-exit>. config/verdict-check names the stub unless a
+# config line is given; an empty one leaves the config absent.
+write_verdict_case() {
+  local dir=$1 require=$2 code=$3 config=${4-STUB}
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    "window=firstmate:fm-task-a" "endpoint_task_id=task-a" "worktree=$dir/wt" \
+    "project=$dir/project" "kind=ship" "mode=no-mistakes"
+  [ "$require" = 0 ] || printf 'require_verdict=1\n' >> "$dir/home/state/task-a.meta"
+  cat > "$dir/verdict-check" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$dir/verdict.log"
+echo 'no verdict for current patch' >&2
+exit $code
+SH
+  chmod +x "$dir/verdict-check"
+  [ "$config" != STUB ] || config="$dir/verdict-check"
+  [ -z "$config" ] || printf '%s\n' "$config" > "$dir/home/config/verdict-check"
+}
+
+# A task spawned with --require-verdict is registered only when the configured
+# check exits 0, called with the task worktree, the PR number, and the task's
+# verdicts directory; a failing check refuses with the check's own reason.
+test_verdict_gate_registers_only_a_passing_check() {
+  local dir url=https://github.com/o/r/pull/9
+  dir=$(make_case verdict-pass)
+  write_verdict_case "$dir" 1 0
+  run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "a passing verdict check refused registration: $(cat "$dir/stderr")"
+  [ "$(cat "$dir/verdict.log")" = "$dir/wt 9 $dir/home/data/task-a/verdicts" ] \
+    || fail "the verdict check was not called with the worktree, PR number and verdicts dir: $(cat "$dir/verdict.log")"
+  grep -qxF "pr=$url" "$dir/home/state/task-a.meta" || fail "a passing verdict check did not record pr="
+  fm_pr_poll_artifacts_valid "$dir/home/state" task-a "$POLL" || fail "a passing verdict check did not arm the merge poll"
+
+  dir=$(make_case verdict-fail)
+  write_verdict_case "$dir" 1 3
+  run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+    && fail "a failing verdict check let the PR register"
+  [ "$(head -1 "$dir/stderr")" = "error: verdict check refused $url: no verdict for current patch" ] \
+    || fail "the refusal did not lead with the check's reason: $(cat "$dir/stderr")"
+  ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "a failing verdict check still recorded pr="
+  [ ! -e "$dir/home/state/task-a.check.sh" ] || fail "a failing verdict check still armed a poll"
+  pass "fm-pr-check registers a verdict-required PR only when the configured check passes, and refuses with its reason"
+}
+
+# A verdict-required task in a home whose config/verdict-check is absent or
+# blank is refused with the missing config named, never registered silently,
+# and a task without the requirement never runs the check at all.
+test_verdict_gate_missing_config_refuses_and_unflagged_task_is_unaffected() {
+  local dir config url=https://github.com/o/r/pull/9
+  for config in '' ' '; do
+    dir=$(make_case "verdict-noconfig-${#config}")
+    write_verdict_case "$dir" 1 0 "$config"
+    run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+      && fail "a verdict-required PR registered with no configured check (config '$config')"
+    grep -Fq "$dir/home/config/verdict-check names no check command" "$dir/stderr" \
+      || fail "the refusal did not name the missing config: $(cat "$dir/stderr")"
+    ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "a PR with no configured check recorded pr="
+  done
+
+  dir=$(make_case verdict-unflagged)
+  write_verdict_case "$dir" 0 3
+  run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "a task without the verdict requirement was refused: $(cat "$dir/stderr")"
+  [ ! -e "$dir/verdict.log" ] || fail "a task without the verdict requirement ran the check"
+  grep -qxF "pr=$url" "$dir/home/state/task-a.meta" || fail "a task without the verdict requirement was not recorded"
+  pass "fm-pr-check refuses a verdict-required PR with no configured check and leaves unflagged tasks unchanged"
+}
+
 test_draft_pull_request_is_not_armed() {
   local dir rc
   dir=$(make_case draft-refused)
@@ -5698,6 +5769,8 @@ test_retirement_refuses_replacement_and_nonterminal_results
 test_retirement_queue_failure_and_receipt_tampering
 test_gitlab_merged_poll_retires
 test_invalid_entrypoints_have_zero_side_effects
+test_verdict_gate_registers_only_a_passing_check
+test_verdict_gate_missing_config_refuses_and_unflagged_task_is_unaffected
 test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
