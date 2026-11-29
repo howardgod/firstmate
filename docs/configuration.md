@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [launch presets](#launch-presets-configlaunch-presets), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -1818,6 +1818,77 @@ Every spawn, control-plane relaunch, and automatic recovery reads the file again
 After changing a live mate's pin, use `bin/fm-control.sh <id> relaunch` to apply it.
 The file stays in the primary home and is not inherited or copied into the secondmate's home, because a secondmate does not launch secondmates.
 [`bin/fm-omp-profile-lib.sh`](../bin/fm-omp-profile-lib.sh) owns parsing and the refusals.
+
+## Launch presets (config/launch-presets)
+
+A launch preset adds Claude Code arguments, environment, and settings to one worker's launch, so a ship or scout can run with a plugin directory, extra hooks, a narrower settings scope, or Remote Control without changing how any other worker starts.
+Presets are opt-in and local: each is the gitignored file `config/launch-presets/<name>.json` in the launching home, and nothing reads it until a spawn names it with `bin/fm-spawn.sh ... --launch-preset <name>`.
+Without the flag, every launch is unchanged.
+Presets apply to ships and scouts on the `claude` harness only, and they are not inherited into secondmate homes.
+
+### Preset file
+
+The file holds one JSON object with these optional keys and no others.
+
+| Key | Value | Effect on the worker's `claude` process |
+| --- | --- | --- |
+| `args` | array of strings | Extra command-line arguments, each string passed as one literal word. |
+| `env` | object of name to string | Environment variables set to the literal values. |
+| `path_prepend` | array of absolute directories | Directories placed in front of the worker pane's own `PATH`. |
+| `settings_command` | array of strings | A command run at every launch whose standard output is one JSON object of Claude Code settings. |
+
+```json
+{
+  "args": ["--plugin-dir", "/home/me/kit", "--remote-control"],
+  "env": {"KIT_MODE": "strict"},
+  "path_prepend": ["/home/me/kit/bin"],
+  "settings_command": ["node", "/home/me/kit/settings.mjs"]
+}
+```
+
+No value is evaluated as shell text, so there is no variable or `~` expansion; write absolute paths.
+`settings_command` is an argument list that `bin/fm-spawn.sh` runs directly, without a shell, in firstmate's own environment.
+Its first word is an absolute path to an executable file or a bare command name found on `PATH`.
+It runs again at every launch and relaunch, so a settings generator's current output always reaches the worker; for fixed settings, name a command that prints a file, such as `["cat", "/home/me/kit/settings.json"]`.
+Every string must be free of control characters, because the launch is one command line.
+
+### Firstmate's launch wins
+
+A preset adds to the launch firstmate builds and never replaces part of it.
+
+| Preset content | What happens |
+| --- | --- |
+| `settings_command` output | Claude Code takes a single `--settings` value, so firstmate merges the output beneath its own worker settings, and beneath the gateway settings on a [gateway](#claude-gateway-cliproxyapi) launch, and passes the one merged object. A key both name keeps firstmate's value. |
+| `--model`, `--effort` in `args` | Kept as the preset's default. When the spawn passes its own `--model` or `--effort`, the preset's copy is left out. |
+| `--permission-mode`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` in `args` | Always left out: [`config/claude-permission-mode`](#claude-permission-mode-configclaude-permission-mode) owns the permission flag. |
+| `--settings`, `--append-system-prompt` in `args` | Refused: firstmate passes each and Claude Code keeps only one, so the preset's copy would be lost silently. Use `settings_command` and `--append-system-prompt-file`, which combine with firstmate's values. |
+| An `env` name firstmate sets or clears on a Claude launch | Refused: every `FM_*` and `GIT_CONFIG_*` name, `PATH` (use `path_prepend`), `CLAUDE_CONFIG_DIR`, and the credential, endpoint, and model-role variables that a [worker account pin](#worker-account-pin-configclaude-account-configpi-account) or the gateway sheds. |
+
+Each argument left out is named on the spawn's standard error.
+Preset arguments come before firstmate's own flags, so an option that takes an optional value, such as `--remote-control`, cannot swallow the launch prompt.
+The task-channel `--add-dir` grants, the task-channel statement, and [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools) are unchanged by a preset.
+
+### Refusals, recording, and relaunch
+
+The spawn refuses, naming the reason, before any endpoint, local copy, or task record exists when:
+
+- the name is unknown, in which case the error lists the presets this home has;
+- the file is not a JSON object, has an unknown key, or holds a value of the wrong shape;
+- `args` or `env` carries one of the refused entries above;
+- `settings_command` cannot run, exits nonzero, or prints anything but one JSON object;
+- the preset is used with another harness, a raw launch command, a secondmate, or `backend=t3code`.
+
+The spawn line and the task record carry the preset as `launch_preset=`.
+A relaunch that stays on `claude` re-reads the preset file and replays it, and checks it before the running worker stops; a relaunch onto another harness drops it.
+
+### Narrowing the settings scope
+
+A preset whose `args` pass `--setting-sources project,local` stops Claude Code from loading user-level settings, hooks, skills, plugins, and the user-level `CLAUDE.md` (observed on Claude Code 2.1.332).
+Firstmate's own worker wiring does not depend on that scope: the busy hooks live in the local copy's `.claude/settings.local.json`, workspace trust lives in Claude's global store, and the attribution and feedback settings ride `--settings`.
+What such a worker loses is whatever the home keeps only at user level, including a user-level skill that a task's delivery mode calls for, such as `/no-mistakes`.
+Supply those through the preset's plugin directory or settings, or choose a delivery mode that does not need them.
+
+[`bin/fm-launch-preset-lib.sh`](../bin/fm-launch-preset-lib.sh) implements the checks, the replaced and refused lists, and the rendering for this contract; [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the flag and launch placement.
 
 ## Claude gateway (CLIProxyAPI)
 

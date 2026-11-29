@@ -98,6 +98,10 @@
 #              it) or the harness changes, and a kept gateway is validated
 #              against the replacement profile here, before the old agent
 #              stops (bin/fm-claude-gateway-lib.sh owns those refusals).
+#              A recorded launch preset (launch_preset=) follows a replacement
+#              that stays on claude and is dropped by a harness change; a kept
+#              preset is checked, and its settings command run, here before
+#              the old agent stops (bin/fm-launch-preset-lib.sh).
 #              The same pre-stop refusal applies to this home's worker tool
 #              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
 #              replacement runtime that cannot hide the listed tools.
@@ -213,6 +217,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-claude-gateway-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-launch-preset-lib.sh
+. "$SCRIPT_DIR/fm-launch-preset-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
 
@@ -1148,6 +1154,14 @@ resolve_relaunch_profile() {
     "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT" >/dev/null || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" >/dev/null || return 1
+  # Likewise the recorded launch preset, which the launch owner replays while
+  # the task stays on claude (bin/fm-launch-preset-lib.sh owns its refusals).
+  local launch_preset
+  launch_preset=$(fm_meta_get "$META" launch_preset)
+  if [ -n "$launch_preset" ] && [ "$TARGET_HARNESS" = claude ] && [ "$PRIOR_RECORDED_HARNESS" = claude ]; then
+    fm_launch_preset_check "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$launch_preset" claude "$KIND" 0 "$BACKEND" || return 1
+    fm_launch_preset_settings "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$launch_preset" '{}' >/dev/null || return 1
+  fi
   # Likewise polytoken's launch profile and wiring refusals
   # (bin/fm-polytoken-lib.sh owns them). The launch owner retires the prior
   # incarnation's own generated hook layer, so only one it did not generate

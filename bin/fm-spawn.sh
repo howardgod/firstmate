@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--require-verdict] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--require-verdict] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-preset <name>] [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-preset <name>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -563,6 +563,16 @@
 #   relaunch reuses the recorded entry unless --account moves it. Without the
 #   list, --account refuses and nothing else changes. docs/configuration.md
 #   "Several Claude accounts" owns the contract.
+# Launch preset (config/launch-presets/<name>.json, --launch-preset <name>):
+#   Opt-in, Claude-only, and chosen per ship or scout spawn. The named preset
+#   adds claude arguments, environment, PATH directories, and settings to that
+#   one worker's launch; without the flag every launch is unchanged. The
+#   preset is recorded as launch_preset= in the task record and on the spawned
+#   line. A relaunch that stays on claude re-reads and replays it, a harness
+#   change drops it, and --relaunch refuses the flag itself.
+#   docs/configuration.md "Launch presets" owns the file schema, the rules by
+#   which firstmate's own flags, settings, and environment win, and what is
+#   refused; bin/fm-launch-preset-lib.sh implements them.
 # Per-secondmate omp profile (config/secondmate-accounts/<id>/omp-profile):
 #   Opt-in, and read only for a local secondmate's own omp agent;
 #   bin/fm-omp-profile-lib.sh owns the file and its refusals. A pinned launch
@@ -572,6 +582,10 @@
 #   relaunch, and recovery re-reads the file; an absent file changes nothing.
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
+#     __CLAUDEPRESETARGS__ the launch preset's quoted claude arguments
+#                  (bin/fm-launch-preset-lib.sh; supplies its own trailing
+#                  space, empty without --launch-preset), placed first so an
+#                  option with an optional value cannot swallow the prompt
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
@@ -777,7 +791,7 @@
 # keeps no data/backlog.md. A configured non-markdown adapter remains
 # active without a markdown file; any active automatic backend without
 # compatible tasks-axi refuses before creating lifecycle state.
-# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path> [account=...] [gateway=cliproxy]
+# On success prints: spawned <id> harness=<name> kind=<ship|scout|secondmate> [mode=<mode> yolo=<on|off>] window=<backend-target> worktree=<path> [account=...] [gateway=cliproxy] [launch_preset=<name>]
 # A ship task records the explicit mode/yolo it was passed; a secondmate spawn records
 # mode=secondmate, yolo=off, home=, and projects=; a scout records neither, and both the
 # success line and state/<id>.meta omit them.
@@ -1034,6 +1048,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-claude-gateway-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-launch-preset-lib.sh
+. "$SCRIPT_DIR/fm-launch-preset-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -1072,6 +1088,8 @@ REQUIRE_VERDICT=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+LAUNCH_PRESET=
+LAUNCH_PRESET_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1143,6 +1161,10 @@ for a in "$@"; do
     account)
       ACCOUNT_ARG=$a
       ACCOUNT_SET=1
+      ;;
+    launch-preset)
+      LAUNCH_PRESET=$a
+      LAUNCH_PRESET_SET=1
       ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
@@ -1233,6 +1255,11 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
+  --launch-preset) want_value="launch-preset" ;;
+  --launch-preset=*)
+    LAUNCH_PRESET=${a#--launch-preset=}
+    LAUNCH_PRESET_SET=1
+    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1292,10 +1319,18 @@ fi
   echo "error: --account requires a non-empty value" >&2
   exit 1
 }
+[ "$LAUNCH_PRESET_SET" -eq 0 ] || [ -n "$LAUNCH_PRESET" ] || {
+  echo "error: --launch-preset requires a non-empty value" >&2
+  exit 1
+}
 # A secondmate, local or remote, launches on its own per-mate pin, so --account
 # is refused here, before the remote route could ignore it.
 [ "$ACCOUNT_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
   echo "error: --account applies to ships and scouts; secondmate ${POS[0]:-} launches on its own config/secondmate-accounts/<id>/claude-account pin" >&2
+  exit 1
+}
+[ "$LAUNCH_PRESET_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
+  echo "error: --launch-preset applies to ships and scouts; a secondmate launches on its own configured profile" >&2
   exit 1
 }
 # A parent-delivered carrier replaces this home's own resolution, so it is
@@ -1363,6 +1398,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
   [ "$REQUIRE_VERDICT" -eq 0 ] || {
     echo "error: --relaunch reuses the task's recorded verdict requirement; --require-verdict cannot override it" >&2
+    exit 1
+  }
+  [ "$LAUNCH_PRESET_SET" -eq 0 ] || {
+    echo "error: --relaunch reuses the task's recorded launch preset; --launch-preset cannot override it" >&2
     exit 1
   }
 else
@@ -2291,6 +2330,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ "$REQUIRE_VERDICT" -eq 0 ] || shared_args+=(--require-verdict)
   [ "$HERDR_RESUME_LOCK_WAIT" -eq 0 ] || shared_args+=(--herdr-resume-lock-wait)
   [ "$ACCOUNT_SET" -eq 0 ] || shared_args+=(--account "$ACCOUNT_ARG")
+  [ "$LAUNCH_PRESET_SET" -eq 0 ] || shared_args+=(--launch-preset "$LAUNCH_PRESET")
   for pair in "${POS[@]}"; do
     case "$pair" in
     *=*) : ;;
@@ -3081,7 +3121,7 @@ launch_template() {
   # project and fetched content. A persistent secondmate receives its own
   # supervisor contract instead, so this task-worker statement does not apply.
   claude)
-    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
+    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPRESETARGS____CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE__'
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
@@ -3690,6 +3730,18 @@ if [ "$KEEP_AI_TRAILERS" = 1 ]; then
   CLAUDE_WORKER_SETTINGS='{"feedbackDrafts":"off"}'
 else
   CLAUDE_WORKER_SETTINGS='{"feedbackDrafts":"off","attribution":{"commit":"","pr":"","sessionUrl":false}}'
+fi
+# Launch preset (header above): checked, and its settings merged beneath the
+# worker settings, before any endpoint, worktree, or record exists. A relaunch
+# replays the recorded preset while the task stays on claude.
+if [ "$RELAUNCH" -eq 1 ] && [ "$HARNESS" = claude ] && [ "$RELAUNCH_PRIOR_HARNESS" = claude ]; then
+  LAUNCH_PRESET=$(fm_meta_get "$RELAUNCH_META" launch_preset)
+fi
+CLAUDE_PRESET_SETTINGS=
+if [ -n "$LAUNCH_PRESET" ]; then
+  fm_launch_preset_check "$CONFIG" "$LAUNCH_PRESET" "$HARNESS" "$KIND" "$RAW_LAUNCH" "$BACKEND" || exit 1
+  CLAUDE_PRESET_SETTINGS=$(fm_launch_preset_settings "$CONFIG" "$LAUNCH_PRESET" "$CLAUDE_WORKER_SETTINGS") || exit 1
+  [ -z "$CLAUDE_PRESET_SETTINGS" ] || CLAUDE_WORKER_SETTINGS=$CLAUDE_PRESET_SETTINGS
 fi
 CLAUDE_SETTINGS=
 CLAUDE_GATEWAY_ENV=
@@ -7524,7 +7576,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict forge backup_remote backup_prefix model effort gateway gateway_provider opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict forge backup_remote backup_prefix model effort gateway gateway_provider launch_preset opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7560,6 +7612,8 @@ preserve_relaunch_meta() {
   # A gateway launch only, so every other record stays byte-identical.
   [ "$GATEWAY" != cliproxy ] || echo "gateway=cliproxy"
   [ -z "$GATEWAY_PROVIDER" ] || echo "gateway_provider=$GATEWAY_PROVIDER"
+  # A launch preset only, replayed by a relaunch that stays on claude.
+  [ -z "$LAUNCH_PRESET" ] || echo "launch_preset=$LAUNCH_PRESET"
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
   # The detected OpenCode major, recorded so fm-control sends the exit key this
   # agent's TUI understands. Written only when a version was resolved, so a
@@ -7759,6 +7813,15 @@ if [ "$RELAUNCH" -eq 1 ]; then
 fi
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
+# A launch preset's arguments and environment (bin/fm-launch-preset-lib.sh);
+# both stay empty without one, so every other launch is byte-identical.
+CLAUDE_PRESET_ARGS=
+CLAUDE_PRESET_ENV=
+if [ -n "$LAUNCH_PRESET" ]; then
+  CLAUDE_PRESET_ARGS=$(fm_launch_preset_args "$CONFIG" "$LAUNCH_PRESET" "${MODELFLAG:+--model}" "${EFFORTFLAG:+--effort}")
+  CLAUDE_PRESET_ENV=$(fm_launch_preset_env "$CONFIG" "$LAUNCH_PRESET")
+fi
+LAUNCH=${LAUNCH//__CLAUDEPRESETARGS__/"$CLAUDE_PRESET_ARGS"}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
@@ -7770,6 +7833,9 @@ case "$LAUNCH" in
     # A gateway launch carries the merged CLIProxyAPI settings (gateway block
     # above) as the one inline --settings value.
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/"$(shell_quote "$CLAUDE_SETTINGS")"}
+  elif [ -n "$CLAUDE_PRESET_SETTINGS" ]; then
+    # A launch preset's settings, already merged beneath the worker settings.
+    LAUNCH=${LAUNCH//__CLAUDESETTINGS__/"$(shell_quote "$CLAUDE_WORKER_SETTINGS")"}
   else
     claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
@@ -7893,7 +7959,7 @@ claude)
   # Every claude launch also sheds the supervisor's Anthropic endpoint, and a
   # gateway launch also sheds its credentials and maps Claude Code's model
   # roles onto the proxied model; bin/fm-claude-gateway-lib.sh owns the lists.
-  LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $(fm_claude_gateway_scrub_flags "$GATEWAY") $CLAUDE_GATEWAY_ENV$LAUNCH"
+  LAUNCH="${CLAUDE_PRESET_ENV}env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $(fm_claude_gateway_scrub_flags "$GATEWAY") $CLAUDE_GATEWAY_ENV$LAUNCH"
   ;;
 codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes)
   LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
@@ -8524,6 +8590,7 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ "$GATEWAY" != cliproxy ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT gateway=cliproxy"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
+[ -z "$LAUNCH_PRESET" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT launch_preset=$LAUNCH_PRESET"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
