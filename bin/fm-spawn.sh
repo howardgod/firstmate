@@ -570,9 +570,9 @@
 #   preset is recorded as launch_preset= in the task record and on the spawned
 #   line. A relaunch that stays on claude re-reads and replays it, a harness
 #   change drops it, and --relaunch refuses the flag itself.
-#   bin/fm-launch-preset-lib.sh owns the schema, the rules by which
-#   firstmate's own flags, settings, and environment win, and every refusal;
-#   docs/configuration.md "Launch presets" owns the operator contract.
+#   docs/configuration.md "Launch presets" owns the file schema, the rules by
+#   which firstmate's own flags, settings, and environment win, and what is
+#   refused; bin/fm-launch-preset-lib.sh implements them.
 # Per-secondmate omp profile (config/secondmate-accounts/<id>/omp-profile):
 #   Opt-in, and read only for a local secondmate's own omp agent;
 #   bin/fm-omp-profile-lib.sh owns the file and its refusals. A pinned launch

@@ -361,6 +361,33 @@ run_relaunch() {  # <id> <args...>
     "$CONTROL" "$id" relaunch --note 'replacement continues the same task' "$@" 2>&1
 }
 
+test_gateway_launch_keeps_one_merged_settings() {
+  local id=lp-gateway-a1 out status seen settings
+  make_case gateway "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  # The gateway's shared settings file, which also names the preset's "note".
+  mkdir -p "$HOME_DIR/user-home/.claude"
+  printf '%s\n' '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8317"},"apiKeyHelper":"cat key","note":"gateway"}' \
+    > "$HOME_DIR/user-home/.claude/cliproxy-settings.json"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude \
+    --model gpt-6-sol --gateway cliproxy --launch-preset kit)
+  status=$?
+  expect_code 0 "$status" "a gateway spawn with a launch preset should launch"$'\n'"$out"
+
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted gateway launch failed to run"$'\n'"$seen"
+  assert_equals "$ODD_DIR" "$(arg_after "$seen" --plugin-dir)" "the gateway launch lost the preset argument"
+  assert_equals 1 "$(arg_count "$seen" --settings)" "a gateway launch with a preset must still pass exactly one --settings"
+  settings=$(arg_after "$seen" --settings)
+  printf '%s' "$settings" | jq -e '
+    .hooks == {"Stop": []}
+    and .note == "gateway"
+    and .feedbackDrafts == "off"
+    and .env.ANTHROPIC_BASE_URL == "http://127.0.0.1:8317"
+    and .apiKeyHelper == "cat key"
+  ' >/dev/null || fail "the one --settings must hold the preset settings beneath the gateway's and firstmate's, got: $settings"
+  pass "gateway: the preset's settings merge beneath the gateway and worker settings in the one --settings"
+}
+
 test_relaunch_keeps_the_preset() {
   local id=lp-relaunch-a1 out status seen
   make_relaunch_case relaunch "$id"
@@ -409,6 +436,7 @@ test_spawn_carries_the_preset
 test_permission_mode_and_default_model
 test_refusals_before_launch
 test_no_flag_launch_is_unchanged
+test_gateway_launch_keeps_one_merged_settings
 test_relaunch_keeps_the_preset
 test_relaunch_harness_change_drops_the_preset
 test_relaunch_refuses_a_broken_preset_before_stopping

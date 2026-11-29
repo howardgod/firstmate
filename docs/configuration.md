@@ -1883,7 +1883,7 @@ A relaunch that stays on `claude` re-reads the preset file and replays it, and c
 
 ### Narrowing the settings scope
 
-A preset whose `args` pass `--setting-sources project,local` stops Claude Code from loading user-level settings, hooks, skills, plugins, and the user-level `CLAUDE.md`.
+A preset whose `args` pass `--setting-sources project,local` stops Claude Code from loading user-level settings, hooks, skills, plugins, and the user-level `CLAUDE.md` (observed on Claude Code 2.1.332).
 Firstmate's own worker wiring does not depend on that scope: the busy hooks live in the local copy's `.claude/settings.local.json`, workspace trust lives in Claude's global store, and the attribution and feedback settings ride `--settings`.
 What such a worker loses is whatever the home keeps only at user level, including a user-level skill that a task's delivery mode calls for, such as `/no-mistakes`.
 Supply those through the preset's plugin directory or settings, or choose a delivery mode that does not need them.
