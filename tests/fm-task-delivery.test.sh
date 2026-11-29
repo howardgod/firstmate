@@ -1723,6 +1723,69 @@ EOF
   pass "fm-spawn: the brief must carry the spawn's selected ship branch, and the selection is validated before anything is created"
 }
 
+# --require-verdict is one per-task contract carried by both the brief and the
+# spawn: the brief tells the worker where its passing verdict must exist, the
+# spawn refuses a home with no configured check, and the two must agree in both
+# directions before anything is created.
+test_verdict_requirement_brief_and_spawn_agree() {
+  local rec home proj fakebin out status brief args
+  rec=$(make_home verdict-agree "- proj [direct-PR] - fixture (added 2026-01-01)")
+  IFS='|' read -r home proj fakebin <<EOF
+$rec
+EOF
+  FM_HOME="$home" "$BRIEF" verdict-a1 proj --mode direct-PR --require-verdict >/dev/null \
+    || fail "a --require-verdict direct-PR brief should scaffold"
+  brief="$home/data/verdict-a1/brief.md"
+  fill_brief_subsections "$brief" "Ship it with a verdict." "Ship it."
+  grep -qx 'Verdict requirement: required' "$brief" || fail "the brief did not record the verdict requirement"
+  assert_grep "only once a passing verdict for the PR's current patch exists under \`$home/data/verdict-a1/verdicts/<pr-number>/\`" \
+    "$brief" "the brief did not tell the worker where its verdict must exist"
+  for args in "--scout --require-verdict" "--mode local-only --require-verdict"; do
+    # shellcheck disable=SC2086 # The flags are a word list.
+    out=$(FM_HOME="$home" "$BRIEF" verdict-r1 proj $args 2>&1)
+    status=$?
+    [ "$status" -ne 0 ] || fail "fm-brief accepted $args"
+    assert_absent "$home/data/verdict-r1/brief.md" "a refused scaffold ($args) still wrote a brief"
+  done
+
+  out=$(run_spawn "$home" "$fakebin" verdict-a1 "$proj" claude --mode direct-PR --yolo off --require-verdict)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a --require-verdict spawn with no configured check was accepted"
+  assert_contains "$out" "$home/config/verdict-check is missing or blank" "the refusal did not name the missing config"
+  assert_absent "$home/state/verdict-a1.meta" "the refused spawn still recorded a task"
+
+  printf '/usr/local/bin/verify-check\n' > "$home/config/verdict-check"
+  out=$(run_spawn "$home" "$fakebin" verdict-a1 "$proj" claude --mode direct-PR --yolo off)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a spawn omitting --require-verdict for a verdict brief was accepted"
+  assert_contains "$out" "verdict requirement mismatch for verdict-a1" "the omitted flag was not refused as a mismatch"
+  assert_absent "$home/state/verdict-a1.meta" "the mismatched spawn still recorded a task"
+
+  write_brief "$home" verdict-a2 direct-PR
+  out=$(run_spawn "$home" "$fakebin" verdict-a2 "$proj" claude --mode direct-PR --yolo off --require-verdict)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a --require-verdict spawn on a brief without the requirement was accepted"
+  assert_contains "$out" "verdict requirement mismatch for verdict-a2" "the unannounced requirement was not refused"
+
+  out=$(run_spawn "$home" "$fakebin" verdict-a1 "$proj" claude --mode direct-PR --yolo off --require-verdict)
+  assert_not_contains "$out" "verdict requirement mismatch" "an agreeing verdict spawn was refused: $out"
+  assert_not_contains "$out" "verdict-check is missing" "a configured verdict spawn was refused: $out"
+
+  out=$(run_spawn "$home" "$fakebin" verdict-a3 "$proj" claude --scout --require-verdict)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a scout spawn carrying --require-verdict was accepted"
+  assert_contains "$out" "--require-verdict applies only to ship spawns" "the scout refusal did not name the flag"
+  out=$(run_spawn "$home" "$fakebin" verdict-a4 "$proj" claude --mode local-only --yolo off --require-verdict)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a local-only spawn carrying --require-verdict was accepted"
+  assert_contains "$out" "local-only opens none" "the local-only refusal did not say why"
+  out=$(run_spawn "$home" "$fakebin" verdict-a1 --relaunch --require-verdict)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a relaunch carrying --require-verdict was accepted"
+  assert_contains "$out" "--relaunch reuses the task's recorded verdict requirement" "the relaunch refusal did not name the flag"
+  pass "fm-brief and fm-spawn: --require-verdict is announced to the worker, needs a configured check, and must agree between brief and spawn"
+}
+
 # The registered ship-branch prefix exists so a third-party project's branches and
 # PRs do not read as firstmate-authored, but a spawn that deviates from it breaks
 # no contract: the brief-vs-spawn agreement above already guarantees the worker's
@@ -2012,6 +2075,7 @@ test_forge_gerrit_changes_what_no_mistakes_means
 test_forge_gerrit_direct_pr_publishes_one_change
 test_spawn_requires_the_brief_to_carry_the_registered_forge
 test_spawn_requires_the_brief_to_carry_the_selected_branch
+test_verdict_requirement_brief_and_spawn_agree
 test_spawn_notices_a_ship_branch_against_the_registry_prefix
 test_spawn_refuses_a_registry_forge_it_cannot_read
 test_promotion_carries_the_forge_binding

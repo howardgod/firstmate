@@ -36,6 +36,9 @@
 # makes no forge read the merge's own live reads would duplicate.
 # The recorded pr= also frees the task's place in a declared project capacity
 # (bin/fm-project-capacity-lib.sh).
+# A task spawned with --require-verdict is registered only after the home's
+# configured verdict check passes for the PR; the gate's comment below owns how
+# the command is run and what a refusal records.
 #
 # scan records every task whose status reports a PR that nobody recorded, so
 # merge monitoring never depends on the supervisor remembering this command.
@@ -340,6 +343,44 @@ if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then
   echo "error: $GATE_REASON" >&2
   exit 1
+fi
+
+# Verdict gate for a task spawned with --require-verdict (require_verdict=1 in
+# its metadata): the PR is registered only when the home's configured check
+# command (config/verdict-check, docs/configuration.md "Verdict check") exits 0
+# for it, run as `<command words> <task worktree> <pr-number>
+# <data>/<id>/verdicts` under a 120-second bound. Any other exit, a timeout, an
+# absent or blank config, or a missing worktree refuses with the first non-blank
+# stderr line as the reason. A refusal records state/<id>.verdict-refused, which
+# bin/fm-crew-state.sh reads as blocked with the check's reason; a pass removes
+# it. The merge-time re-record skips the gate: it runs only on the merge
+# authority's word and guards no ready report. A task without the requirement
+# never reads the config.
+VERDICT_REFUSED="$STATE/$ID.verdict-refused"
+verdict_refuse() {  # <reason>
+  local tmp
+  if tmp=$(mktemp "$STATE/.verdict-refused.XXXXXX"); then
+    { printf 'url=%s\nreason=%s\n' "$URL" "$1" > "$tmp" && mv -f -- "$tmp" "$VERDICT_REFUSED"; } || rm -f -- "$tmp"
+  fi
+  echo "error: verdict check refused $URL: $1" >&2
+  exit 1
+}
+if [ "$(grep '^require_verdict=' "$META" | tail -1 | cut -d= -f2- || true)" = 1 ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ]; then
+  VERDICT_CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/verdict-check"
+  VERDICT_CMD=()
+  [ ! -f "$VERDICT_CONFIG" ] || read -r -a VERDICT_CMD < "$VERDICT_CONFIG" || true
+  [ "${#VERDICT_CMD[@]}" -gt 0 ] \
+    || verdict_refuse "this task requires a verdict but $VERDICT_CONFIG names no check command"
+  [ -n "$WT" ] && [ -d "$WT" ] || verdict_refuse "the task worktree is unavailable to the verdict check"
+  VERDICT_DIR="${FM_DATA_OVERRIDE:-$FM_HOME/data}/$ID/verdicts"
+  VERDICT_RC=0
+  VERDICT_ERR=$(fm_run_timed 120 "${VERDICT_CMD[@]}" "$WT" "$NUMBER" "$VERDICT_DIR" 2>&1 >/dev/null) || VERDICT_RC=$?
+  if [ "$VERDICT_RC" != 0 ]; then
+    VERDICT_REASON=$(printf '%s\n' "$VERDICT_ERR" | sed '/^[[:space:]]*$/d' | head -1)
+    fm_timed_out "$VERDICT_RC" && VERDICT_REASON="the check command timed out after 120s"
+    verdict_refuse "${VERDICT_REASON:-the check command exited $VERDICT_RC with no reason}"
+  fi
+  rm -f -- "$VERDICT_REFUSED"
 fi
 
 META_TMP=
