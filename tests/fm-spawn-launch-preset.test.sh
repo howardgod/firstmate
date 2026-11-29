@@ -1,0 +1,416 @@
+#!/usr/bin/env bash
+# tests/fm-spawn-launch-preset.test.sh - the per-spawn launch preset for Claude
+# workers (bin/fm-launch-preset-lib.sh, docs/configuration.md "Launch presets").
+#
+# The assertions never read bin/fm-spawn.sh's source. They drive the real spawn
+# and the real `fm-control.sh relaunch` against a fake pane and a real isolated
+# git worktree, then EXECUTE the launch command the pane received with `claude`
+# replaced by a probe that prints the arguments and environment it was started
+# with. What the probe prints is what a real Claude worker would have received.
+set -u
+
+# shellcheck source=tests/fixtures.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+
+CONTROL="$ROOT/bin/fm-control.sh"
+TMP_ROOT=$(fm_test_tmproot fm-spawn-launch-preset)
+TASK_TMPS=()
+
+preset_cleanup() {
+  local d
+  for d in "${TASK_TMPS[@]:-}"; do
+    [ -n "$d" ] && fm_test_remove_tree "$d"
+  done
+  fm_test_cleanup
+}
+trap preset_cleanup EXIT
+
+# Values with a space, an ampersand, and a single quote: each must reach the
+# worker byte for byte, through the launch text and through the pane shell.
+ODD="a & b 'c'"
+ODD_DIR="/opt/kit & 'co'"
+
+# make_case <name> <id>: a claude home, a project, a pooled worktree, a brief.
+# Sets CASE_DIR HOME_DIR PROJ_DIR WT_DIR FAKEBIN_DIR LAUNCH_LOG.
+make_case() {
+  local name=$1 id=$2
+  CASE_DIR="$TMP_ROOT/$name"
+  HOME_DIR="$CASE_DIR/home"
+  PROJ_DIR="$CASE_DIR/project"
+  WT_DIR="$CASE_DIR/wt"
+  LAUNCH_LOG="$CASE_DIR/launch.log"
+  FAKEBIN_DIR=$(fm_test_make_spawn_fakebin "$CASE_DIR/fake")
+  fm_test_spawn_home "$HOME_DIR" claude
+  fm_git_worktree "$PROJ_DIR" "$WT_DIR" "wt-$name"
+  fm_test_spawn_brief "$HOME_DIR" "$id"
+  TASK_TMPS+=("/tmp/fm-$id")
+}
+
+# write_preset <home> <name> <json>
+write_preset() {
+  mkdir -p "$1/config/launch-presets"
+  printf '%s\n' "$3" > "$1/config/launch-presets/$2.json"
+}
+
+# The preset every positive case uses: a plugin directory with shell-hostile
+# characters, a default model, both permission flags, Remote Control (an option
+# with an optional value) as the last word, environment, a PATH directory, and
+# a settings command whose output disagrees with firstmate on feedbackDrafts.
+write_kit_preset() {  # <home> <settings-script>
+  cat > "$2" <<SH
+#!/bin/sh
+printf '%s' '{"hooks":{"Stop":[]},"feedbackDrafts":"on","note":"x & y"}'
+SH
+  chmod +x "$2"
+  write_preset "$1" kit "$(jq -n --arg dir "$ODD_DIR" --arg odd "$ODD" --arg cmd "$2" '{
+    args: ["--plugin-dir", $dir, "--model", "preset-model", "--dangerously-skip-permissions",
+      "--permission-mode=bypassPermissions", "--remote-control"],
+    env: {PRESET_MARK: $odd},
+    path_prepend: ["/opt/preset-bin"],
+    settings_command: [$cmd]
+  }')"
+}
+
+run_case_spawn() {
+  : > "$LAUNCH_LOG"
+  FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" fm_test_run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$@"
+}
+
+# The probe standing in for `claude`: one line per argument, then the preset
+# environment a worker would have seen.
+install_claude_probe() {  # <fakebin>
+  cat > "$1/claude" <<'SH'
+#!/bin/sh
+for a in "$@"; do printf 'arg:%s\n' "$a"; done
+printf 'env:PRESET_MARK=%s\n' "${PRESET_MARK-unset}"
+printf 'env:PATH=%s\n' "$PATH"
+SH
+  chmod +x "$1/claude"
+}
+
+# run_launch <fakebin> <launch-text>: run the emitted launch in a pane shell.
+run_launch() {
+  install_claude_probe "$1"
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$1:$PATH" TERM=xterm TMUX=synthetic-pane \
+    /bin/sh -c "$2"
+}
+
+# arg_after <probe-output> <flag>: the value following <flag>, one per line.
+arg_after() {
+  printf '%s\n' "$1" | awk -v f="arg:$2" 'prev == f { print substr($0, 5) } { prev = $0 }'
+}
+
+arg_count() {  # <probe-output> <flag>
+  printf '%s\n' "$1" | grep -cxF "arg:$2" || true
+}
+
+# The words a no-preset launch must never carry.
+assert_no_preset_material() {  # <probe-output> <label>
+  assert_not_contains "$1" 'arg:--plugin-dir' "$2 carried the preset's arguments"
+  assert_not_contains "$1" 'arg:--remote-control' "$2 carried the preset's Remote Control flag"
+  assert_contains "$1" 'env:PRESET_MARK=unset' "$2 carried the preset's environment"
+  assert_not_contains "$1" '/opt/preset-bin' "$2 carried the preset's PATH directory"
+}
+
+test_spawn_carries_the_preset() {
+  local id=lp-carry-a1 out status seen settings
+  make_case carry "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude \
+    --model fm-model --launch-preset kit)
+  status=$?
+  expect_code 0 "$status" "a claude spawn with a launch preset should launch"$'\n'"$out"
+  assert_contains "$out" 'launch_preset=kit' "the spawned line did not name the preset"
+  assert_contains "$out" 'left out its --model' "the spawn did not report the replaced preset model"
+  assert_grep 'launch_preset=kit' "$HOME_DIR/state/$id.meta" "the task record did not keep the preset"
+
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_equals "$ODD_DIR" "$(arg_after "$seen" --plugin-dir)" "the preset argument did not arrive byte for byte"
+  assert_contains "$seen" "env:PRESET_MARK=$ODD" "the preset environment did not arrive byte for byte"
+  assert_contains "$seen" 'env:PATH=/opt/preset-bin:' "the preset directory was not put in front of the pane's PATH"
+  assert_contains "$seen" ":$FAKEBIN_DIR:" "the pane's own PATH was not kept behind the preset directory"
+
+  assert_equals fm-model "$(arg_after "$seen" --model)" "the explicit --model did not replace the preset's model"
+  assert_equals 1 "$(arg_count "$seen" --dangerously-skip-permissions)" "the permission flag should come from firstmate alone"
+  assert_not_contains "$seen" 'arg:--permission-mode' "the preset's permission mode reached the launch"
+
+  # Remote Control takes an optional value, so it must be followed by a flag,
+  # and the launch prompt must still be the last word.
+  case "$(arg_after "$seen" --remote-control)" in
+    --*) ;;
+    *) fail "--remote-control was followed by a value it could swallow: $(arg_after "$seen" --remote-control)" ;;
+  esac
+  printf '%s\n' "$seen" | grep '^arg:' | tail -1 | grep -q 'Firstmate operational input waiting' \
+    || fail "the launch prompt is no longer the last argument"$'\n'"$seen"
+  [ "$(arg_count "$seen" --add-dir)" -ge 3 ] || fail "firstmate's task-channel grants did not survive the preset"
+  assert_equals 1 "$(arg_count "$seen" --append-system-prompt)" "firstmate's channel statement did not survive the preset"
+
+  # One --settings value: the preset's keys merged beneath firstmate's.
+  assert_equals 1 "$(arg_count "$seen" --settings)" "the launch should pass exactly one --settings value"
+  settings=$(arg_after "$seen" --settings)
+  assert_equals '[]' "$(printf '%s' "$settings" | jq -c '.hooks.Stop')" "the preset's settings were not merged"
+  assert_equals 'x & y' "$(printf '%s' "$settings" | jq -r '.note')" "a preset settings value did not arrive byte for byte"
+  assert_equals off "$(printf '%s' "$settings" | jq -r '.feedbackDrafts')" "firstmate's settings key did not win over the preset's"
+  assert_equals '' "$(printf '%s' "$settings" | jq -r '.attribution.commit')" "firstmate's attribution policy was lost in the merge"
+  pass "spawn with a launch preset: the worker gets the preset's arguments, environment, PATH, and merged settings, and firstmate's model, permission flag, grants, and settings keys win"
+}
+
+test_permission_mode_and_default_model() {
+  local id=lp-auto-a1 out status seen
+  make_case auto "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  printf 'auto\n' > "$HOME_DIR/config/claude-permission-mode"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit)
+  status=$?
+  expect_code 0 "$status" "a preset spawn under permission mode auto should launch"$'\n'"$out"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_equals auto "$(arg_after "$seen" --permission-mode)" "config/claude-permission-mode did not win over the preset"
+  assert_equals 0 "$(arg_count "$seen" --dangerously-skip-permissions)" "a preset weakened the configured permission mode"
+  assert_equals preset-model "$(arg_after "$seen" --model)" "a spawn with no --model should keep the preset's default model"
+  pass "launch preset: the configured permission mode wins over the preset's flags, and a spawn without --model keeps the preset's model"
+}
+
+refused_before_launch() {  # <id> <label> <needle> <out> <status>
+  [ "$5" -ne 0 ] || fail "$2 launched"$'\n'"$4"
+  assert_contains "$4" "$3" "$2 was refused without its reason"
+  [ ! -e "$HOME_DIR/state/$1.meta" ] || fail "$2 still published a task record"
+  [ ! -s "$LAUNCH_LOG" ] || fail "$2 still sent a launch command"
+}
+
+test_refusals_before_launch() {
+  local id out status
+  id=lp-unknown-r1
+  make_case unknown "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset nope); status=$?
+  refused_before_launch "$id" "an unknown preset" "unknown launch preset 'nope'" "$out" "$status"
+  assert_contains "$out" "this home's presets: kit" "the refusal did not list the presets this home has"
+
+  id=lp-codex-r1
+  make_case codex "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness codex --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset on a non-Claude harness" "applies to the claude harness only (got codex)" "$out" "$status"
+
+  id=lp-key-r1
+  make_case key "$id"
+  write_preset "$HOME_DIR" kit '{"argz":[]}'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset with an unknown key" "has unknown key(s): argz" "$out" "$status"
+
+  id=lp-env-r1
+  make_case env "$id"
+  write_preset "$HOME_DIR" kit '{"env":{"FM_HOME":"/elsewhere"}}'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset setting a firstmate-owned name" "sets FM_HOME in env" "$out" "$status"
+
+  id=lp-settings-r1
+  make_case settings "$id"
+  write_preset "$HOME_DIR" kit '{"args":["--settings","{}"]}'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset carrying --settings in args" "carries --settings in args" "$out" "$status"
+
+  id=lp-cmd-r1
+  make_case cmd "$id"
+  write_preset "$HOME_DIR" kit '{"settings_command":["/bin/sh","-c","exit 3"]}'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset whose settings command fails" "settings_command failed" "$out" "$status"
+
+  id=lp-mate-r1
+  make_case mate "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  out=$(run_case_spawn "$id" --secondmate --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset on a secondmate" "applies to ships and scouts" "$out" "$status"
+  pass "launch preset: an unknown name, a non-Claude harness, an unknown key, a firstmate-owned environment name, --settings in args, a failing settings command, and a secondmate all refuse before launch with the reason"
+}
+
+# The agent command of one launch, with the per-run parts (the home root and
+# the launch-brief record name) replaced, so two homes can be compared.
+normalized_agent_command() {  # <launch-log> <case-dir>
+  fm_test_launch_command "$(fm_test_launch_unframe "$(cat "$1")")" \
+    | sed -e "s#$2#CASE#g" -e 's#/[0-9][0-9]*-[0-9a-f][0-9a-f]*\.msg#/RECORD.msg#g'
+}
+
+test_no_flag_launch_is_unchanged() {
+  local id=lp-same-a1 out status plain with seen
+  make_case plain "$id"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --model fm-model)
+  status=$?
+  expect_code 0 "$status" "the baseline claude spawn should launch"$'\n'"$out"
+  plain=$(normalized_agent_command "$LAUNCH_LOG" "$CASE_DIR")
+  fm_test_remove_tree "/tmp/fm-$id"
+
+  # The same task in a home that HAS presets, spawned without the flag.
+  make_case unused "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --model fm-model)
+  status=$?
+  expect_code 0 "$status" "a claude spawn without --launch-preset should launch"$'\n'"$out"
+  with=$(normalized_agent_command "$LAUNCH_LOG" "$CASE_DIR")
+  [ -n "$plain" ] || fail "the baseline launch was empty"
+  assert_equals "$plain" "$with" "a spawn without --launch-preset changed because the home has presets"
+  assert_no_grep 'launch_preset=' "$HOME_DIR/state/$id.meta" "a spawn without --launch-preset recorded a preset"
+  assert_not_contains "$out" 'launch_preset=' "a spawn without --launch-preset named a preset"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_no_preset_material "$seen" "a spawn without --launch-preset"
+  pass "spawn without --launch-preset: the agent command is byte-identical whether or not the home has presets, and nothing is recorded"
+}
+
+# --- relaunch ---------------------------------------------------------------
+#
+# bin/fm-control.sh relaunch stops the agent and rebuilds the launch through
+# bin/fm-spawn.sh --relaunch. The stub models just enough pane lifecycle for
+# that transaction: the exit command leaves a bare shell, and a launch literal
+# starts the harness named in `becomes`.
+make_relaunch_stub() {  # <case-dir>
+  local fb="$1/fakebin"
+  mkdir -p "$fb"
+  cat > "$fb/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+D=$FM_FAKE_DIR
+case "${1:-}" in
+  send-keys)
+    shift
+    literal=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) shift 2 ;;
+        -l) literal=1; shift ;;
+        *) break ;;
+      esac
+    done
+    payload=${1:-}
+    if [ "$literal" = 1 ]; then
+      case "$payload" in
+        ". '"*"'")
+          staged=${payload#". '"}
+          staged=${staged%"'"}
+          [ ! -f "$staged" ] || { payload=$(cat "$staged"); printf '%s\n' "$payload" > "$D/launch"; }
+          ;;
+      esac
+      case "$payload" in
+        /exit|/quit) printf 'zsh' > "$D/command" ;;
+        *'encode launch-brief'* | *'Firstmate operational input waiting: read'*) cat "$D/becomes" > "$D/command" ;;
+      esac
+    fi
+    exit 0 ;;
+  display-message)
+    for a in "$@"; do
+      case "$a" in
+        *cursor_y*) printf '1\n'; exit 0 ;;
+        *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
+        *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
+      esac
+    done
+    printf 'fakepane\n'; exit 0 ;;
+  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  list-windows) [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
+esac
+exit 0
+SH
+  chmod +x "$fb/tmux"
+  cat > "$fb/sleep" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$fb/sleep"
+}
+
+# make_relaunch_case <name> <id>: a running claude ship task recorded with the
+# kit preset. Sets CASE_DIR HOME_DIR PROJ_DIR WT_DIR.
+make_relaunch_case() {
+  local name=$1 id=$2
+  CASE_DIR="$TMP_ROOT/$name"
+  HOME_DIR="$CASE_DIR/home"
+  PROJ_DIR="$CASE_DIR/proj"
+  WT_DIR="$CASE_DIR/wt"
+  mkdir -p "$HOME_DIR/state" "$HOME_DIR/data" "$HOME_DIR/config" "$HOME_DIR/projects" \
+    "$CASE_DIR/fake" "$CASE_DIR/user-home"
+  touch "$HOME_DIR/state/.last-watcher-beat"
+  make_relaunch_stub "$CASE_DIR"
+  fm_git_worktree "$PROJ_DIR" "$WT_DIR" "wt-$name"
+  fm_test_spawn_brief "$HOME_DIR" "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  printf 'claude' > "$CASE_DIR/fake/command"
+  printf 'claude' > "$CASE_DIR/fake/becomes"
+  printf '%s\n' "fm-$id" > "$CASE_DIR/fake/windows"
+  printf '%s' "$WT_DIR" > "$CASE_DIR/fake/cwd"
+  {
+    echo "window=fmses:fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$WT_DIR"
+    echo "project=$PROJ_DIR"
+    echo "harness=claude"
+    echo "kind=ship"
+    echo "mode=no-mistakes"
+    echo "yolo=off"
+    echo "tasktmp=$CASE_DIR/tasktmp"
+    echo "model=default"
+    echo "effort=default"
+    echo "launch_preset=kit"
+  } > "$HOME_DIR/state/$id.meta"
+}
+
+run_relaunch() {  # <id> <args...>
+  local id=$1
+  shift
+  env PATH="$CASE_DIR/fakebin:$PATH" FM_HOME="$HOME_DIR" FM_FAKE_DIR="$CASE_DIR/fake" \
+    HOME="$CASE_DIR/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    "$CONTROL" "$id" relaunch --note 'replacement continues the same task' "$@" 2>&1
+}
+
+test_relaunch_keeps_the_preset() {
+  local id=lp-relaunch-a1 out status seen
+  make_relaunch_case relaunch "$id"
+  out=$(run_relaunch "$id")
+  status=$?
+  expect_code 0 "$status" "a relaunch of a preset task should succeed"$'\n'"$out"
+  assert_equals 1 "$(grep -cx 'launch_preset=kit' "$HOME_DIR/state/$id.meta")" \
+    "the relaunched task record should keep the preset exactly once"
+  seen=$(run_launch "$CASE_DIR/fakebin" "$(cat "$CASE_DIR/fake/launch")") \
+    || fail "the replacement launch failed to run"$'\n'"$seen"
+  assert_equals "$ODD_DIR" "$(arg_after "$seen" --plugin-dir)" "the replacement lost the preset's arguments"
+  assert_contains "$seen" "env:PRESET_MARK=$ODD" "the replacement lost the preset's environment"
+  assert_equals '[]' "$(arg_after "$seen" --settings | jq -c '.hooks.Stop')" "the replacement lost the preset's settings"
+  pass "relaunch: the replacement agent keeps the recorded preset's arguments, environment, and settings"
+}
+
+test_relaunch_harness_change_drops_the_preset() {
+  local id=lp-switch-a1 out status launch
+  make_relaunch_case switch "$id"
+  printf 'codex' > "$CASE_DIR/fake/becomes"
+  out=$(run_relaunch "$id" --harness codex)
+  status=$?
+  expect_code 0 "$status" "a relaunch onto codex should succeed"$'\n'"$out"
+  assert_no_grep 'launch_preset=' "$HOME_DIR/state/$id.meta" "a Claude preset followed the task onto another harness"
+  launch=$(cat "$CASE_DIR/fake/launch")
+  assert_not_contains "$launch" '--plugin-dir' "the codex replacement carried the Claude preset's arguments"
+  assert_not_contains "$launch" 'PRESET_MARK' "the codex replacement carried the Claude preset's environment"
+  pass "relaunch onto another harness: the Claude preset is dropped from the launch and the task record"
+}
+
+test_relaunch_refuses_a_broken_preset_before_stopping() {
+  local id=lp-broken-a1 out status
+  make_relaunch_case broken "$id"
+  rm -f "$HOME_DIR/config/launch-presets/kit.json"
+  out=$(run_relaunch "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "a relaunch whose recorded preset is gone still ran"$'\n'"$out"
+  assert_contains "$out" "unknown launch preset 'kit'" "the relaunch refusal did not name the missing preset"
+  assert_equals claude "$(cat "$CASE_DIR/fake/command")" "the running agent was stopped for a relaunch that had to be refused"
+  [ ! -e "$CASE_DIR/fake/launch" ] || fail "a refused relaunch still sent a launch command"
+  assert_grep 'launch_preset=kit' "$HOME_DIR/state/$id.meta" "a refused relaunch changed the task record"
+  pass "relaunch: a recorded preset that no longer checks out refuses before the running agent is stopped"
+}
+
+test_spawn_carries_the_preset
+test_permission_mode_and_default_model
+test_refusals_before_launch
+test_no_flag_launch_is_unchanged
+test_relaunch_keeps_the_preset
+test_relaunch_harness_change_drops_the_preset
+test_relaunch_refuses_a_broken_preset_before_stopping
+
+echo "# all fm-spawn-launch-preset tests passed"
