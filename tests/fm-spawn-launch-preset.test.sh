@@ -240,9 +240,11 @@ test_no_flag_launch_is_unchanged() {
   plain=$(normalized_agent_command "$LAUNCH_LOG" "$CASE_DIR")
   fm_test_remove_tree "/tmp/fm-$id"
 
-  # The same task in a home that HAS presets, spawned without the flag.
+  # The same task in a home that HAS presets, and a default for another
+  # project only, spawned without the flag.
   make_case unused "$id"
   write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  write_project_default "$HOME_DIR" 'elsewhere kit'
   out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --model fm-model)
   status=$?
   expect_code 0 "$status" "a claude spawn without --launch-preset should launch"$'\n'"$out"
@@ -253,7 +255,152 @@ test_no_flag_launch_is_unchanged() {
   assert_not_contains "$out" 'launch_preset=' "a spawn without --launch-preset named a preset"
   seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
   assert_no_preset_material "$seen" "a spawn without --launch-preset"
-  pass "spawn without --launch-preset: the agent command is byte-identical whether or not the home has presets, and nothing is recorded"
+  pass "spawn without --launch-preset: the agent command is byte-identical whether or not the home has presets or another project's default, and nothing is recorded"
+}
+
+# --- project default preset -------------------------------------------------
+
+# write_project_default <home> <line>...: config/project-launch-preset.
+write_project_default() {
+  local home=$1
+  shift
+  printf '%s\n' "$@" > "$home/config/project-launch-preset"
+}
+
+REASON="harness bake-off & 'codex' comparison"
+
+test_project_default_applied() {
+  local id=lp-default-a1 out status seen
+  make_case default "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  write_project_default "$HOME_DIR" '# the project under test' "$(basename "$PROJ_DIR") kit"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode direct-PR --yolo off --harness claude --model fm-model)
+  status=$?
+  expect_code 0 "$status" "a ship of a project with a default preset should launch"$'\n'"$out"
+  assert_contains "$out" 'launch_preset=kit' "the spawned line did not name the default preset"
+  assert_equals 1 "$(grep -cx 'launch_preset=kit' "$HOME_DIR/state/$id.meta")" "the task record did not keep the default preset"
+  assert_no_grep 'no_launch_preset=' "$HOME_DIR/state/$id.meta" "a default launch recorded an opt-out"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_equals "$ODD_DIR" "$(arg_after "$seen" --plugin-dir)" "the default preset's arguments did not reach the worker"
+  assert_contains "$seen" "env:PRESET_MARK=$ODD" "the default preset's environment did not reach the worker"
+  pass "project default: a ship spawned without a preset flag gets its project's default preset, launched and recorded"
+}
+
+test_explicit_preset_wins_over_default() {
+  local id=lp-other-a1 out status seen
+  make_case other "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  write_preset "$HOME_DIR" other '{"args":["--other-mark"]}'
+  write_project_default "$HOME_DIR" "$(basename "$PROJ_DIR") kit"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode direct-PR --yolo off --harness claude --launch-preset other)
+  status=$?
+  expect_code 0 "$status" "an explicit preset on a project with a default should launch"$'\n'"$out"
+  assert_equals 1 "$(grep -cx 'launch_preset=other' "$HOME_DIR/state/$id.meta")" "the task record did not keep the explicit preset"
+  assert_no_grep 'launch_preset=kit' "$HOME_DIR/state/$id.meta" "the default was recorded over the explicit preset"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_contains "$seen" 'arg:--other-mark' "the explicit preset did not reach the worker"
+  assert_no_preset_material "$seen" "an explicit other preset"
+  pass "project default: an explicit --launch-preset wins over the default and is what the record keeps"
+}
+
+test_opt_out_with_reason_on_no_mistakes() {
+  local id=lp-optout-a1 out status seen
+  make_case optout "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  write_project_default "$HOME_DIR" "$(basename "$PROJ_DIR") kit"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --no-launch-preset "$REASON")
+  status=$?
+  expect_code 0 "$status" "an opt-out with a reason on a no-mistakes ship should launch"$'\n'"$out"
+  assert_equals "no_launch_preset=$REASON" "$(grep '^no_launch_preset=' "$HOME_DIR/state/$id.meta")" \
+    "the task record did not keep the opt-out reason byte for byte"
+  assert_no_regex '^launch_preset=' "$HOME_DIR/state/$id.meta" "an opted-out ship recorded a preset"
+  assert_not_contains "$out" 'launch_preset=kit' "an opted-out ship named the default preset"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_no_preset_material "$seen" "an opted-out ship"
+  pass "project default: --no-launch-preset with a reason on a no-mistakes ship launches without the preset and records the reason"
+}
+
+test_non_claude_ship_opts_out_on_no_mistakes() {
+  local id=lp-codexout-a1 out status
+  make_case codexout "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  write_project_default "$HOME_DIR" "$(basename "$PROJ_DIR") kit"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness codex --no-launch-preset "$REASON")
+  status=$?
+  expect_code 0 "$status" "a codex no-mistakes ship opting out with a reason should launch"$'\n'"$out"
+  assert_contains "$out" 'harness=codex' "the opted-out ship did not launch on codex"
+  assert_equals "no_launch_preset=$REASON" "$(grep '^no_launch_preset=' "$HOME_DIR/state/$id.meta")" \
+    "the codex ship's record did not keep the opt-out reason"
+  assert_no_regex '^launch_preset=' "$HOME_DIR/state/$id.meta" "the codex ship recorded a preset"
+  pass "project default: a ship that cannot use the preset launches as no-mistakes with a recorded reason"
+}
+
+test_default_refusals_before_launch() {
+  local id out status name
+  # Each case: a claude home whose project declares kit as its default.
+  default_case() {
+    make_case "$1" "$2"
+    write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+    write_project_default "$HOME_DIR" "$(basename "$PROJ_DIR") kit"
+  }
+
+  id=lp-noreason-r1
+  default_case noreason "$id"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --no-launch-preset ''); status=$?
+  refused_before_launch "$id" "an opt-out without a reason" "--no-launch-preset requires a non-empty" "$out" "$status"
+
+  for name in direct-PR local-only; do
+    id=lp-mode-$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')-r1
+    default_case "mode-$name" "$id"
+    out=$(run_case_spawn "$id" "$PROJ_DIR" --mode "$name" --yolo off --harness claude --no-launch-preset "$REASON"); status=$?
+    refused_before_launch "$id" "an opt-out on a $name ship" "refused with --mode $name" "$out" "$status"
+    assert_contains "$out" "keep the preset, or pass --mode no-mistakes" "the $name refusal did not name both ways out"
+  done
+
+  id=lp-both-r1
+  default_case both "$id"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit --no-launch-preset "$REASON"); status=$?
+  refused_before_launch "$id" "an opt-out together with --launch-preset" "contradict each other" "$out" "$status"
+
+  id=lp-codexdef-r1
+  default_case codexdef "$id"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode direct-PR --yolo off --harness codex); status=$?
+  refused_before_launch "$id" "a non-Claude ship of a project with a default" "applies to the claude harness only (got codex)" "$out" "$status"
+  assert_contains "$out" "is project $(basename "$PROJ_DIR")'s default" "the refusal did not say the preset came from the project default"
+  assert_contains "$out" '--mode no-mistakes --no-launch-preset' "the refusal did not name the opt-out"
+
+  id=lp-scoutopt-r1
+  default_case scoutopt "$id"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --scout --harness claude --no-launch-preset "$REASON"); status=$?
+  refused_before_launch "$id" "an opt-out on a scout" "applies to ship spawns only" "$out" "$status"
+
+  id=lp-nodefault-r1
+  make_case nodefault "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --no-launch-preset "$REASON"); status=$?
+  refused_before_launch "$id" "an opt-out where no default is declared" "has nothing to opt out of" "$out" "$status"
+
+  id=lp-dup-r1
+  make_case dup "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  write_project_default "$HOME_DIR" 'other kit' 'other kit'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode direct-PR --yolo off --harness claude); status=$?
+  refused_before_launch "$id" "a ship under a malformed default file" "names project 'other' twice" "$out" "$status"
+  pass "project default: an opt-out without a reason, on direct-PR or local-only, with --launch-preset, on a scout, or with no default, a non-Claude ship without an opt-out, and a malformed default file all refuse before launch"
+}
+
+test_default_ignores_scouts() {
+  local id=lp-scout-a1 out status seen
+  make_case scout "$id"
+  write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
+  write_project_default "$HOME_DIR" "$(basename "$PROJ_DIR") kit"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --scout --harness claude)
+  status=$?
+  expect_code 0 "$status" "a scout of a project with a default should launch"$'\n'"$out"
+  assert_no_grep 'launch_preset=' "$HOME_DIR/state/$id.meta" "a scout received the project default"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_no_preset_material "$seen" "a scout of a project with a default"
+  pass "project default: a scout never receives it"
 }
 
 # --- relaunch ---------------------------------------------------------------
@@ -418,6 +565,39 @@ test_relaunch_harness_change_drops_the_preset() {
   pass "relaunch onto another harness: the Claude preset is dropped from the launch and the task record"
 }
 
+test_relaunch_keeps_the_opt_out() {
+  local id=lp-keepout-a1 out status launch
+  make_relaunch_case keepout "$id"
+  write_project_default "$HOME_DIR" "$(basename "$PROJ_DIR") kit"
+  sed -i -e '/^launch_preset=/d' "$HOME_DIR/state/$id.meta"
+  printf 'no_launch_preset=%s\n' "$REASON" >> "$HOME_DIR/state/$id.meta"
+  out=$(run_relaunch "$id")
+  status=$?
+  expect_code 0 "$status" "a relaunch of an opted-out ship should succeed"$'\n'"$out"
+  assert_equals "no_launch_preset=$REASON" "$(grep '^no_launch_preset=' "$HOME_DIR/state/$id.meta")" \
+    "the relaunched record should keep the opt-out reason exactly once"
+  assert_no_regex '^launch_preset=' "$HOME_DIR/state/$id.meta" "a relaunch applied the project default to an opted-out ship"
+  launch=$(cat "$CASE_DIR/fake/launch")
+  assert_not_contains "$launch" '--plugin-dir' "the replacement of an opted-out ship carried the default preset"
+  pass "relaunch: an opted-out ship stays opted out, with its reason, though its project declares a default"
+}
+
+test_relaunch_refuses_dropping_a_default_project_preset() {
+  local id=lp-dropdef-a1 out status
+  make_relaunch_case dropdef "$id"
+  write_project_default "$HOME_DIR" "$(basename "$PROJ_DIR") kit"
+  sed -i -e 's/^mode=no-mistakes$/mode=direct-PR/' "$HOME_DIR/state/$id.meta"
+  printf 'codex' > "$CASE_DIR/fake/becomes"
+  out=$(run_relaunch "$id" --harness codex)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a relaunch dropping a default project's preset from a direct-PR ship still ran"$'\n'"$out"
+  assert_contains "$out" "would drop launch preset kit" "the relaunch refusal did not name the dropped preset"
+  assert_equals claude "$(cat "$CASE_DIR/fake/command")" "the running agent was stopped for a relaunch that had to be refused"
+  [ ! -e "$CASE_DIR/fake/launch" ] || fail "a refused relaunch still sent a launch command"
+  assert_equals 1 "$(grep -cx 'launch_preset=kit' "$HOME_DIR/state/$id.meta")" "a refused relaunch changed the task record"
+  pass "relaunch: moving a direct-PR ship of a project with a default off claude refuses before the running agent is stopped"
+}
+
 test_relaunch_refuses_a_broken_preset_before_stopping() {
   local id=lp-broken-a1 out status
   make_relaunch_case broken "$id"
@@ -436,9 +616,17 @@ test_spawn_carries_the_preset
 test_permission_mode_and_default_model
 test_refusals_before_launch
 test_no_flag_launch_is_unchanged
+test_project_default_applied
+test_explicit_preset_wins_over_default
+test_opt_out_with_reason_on_no_mistakes
+test_non_claude_ship_opts_out_on_no_mistakes
+test_default_refusals_before_launch
+test_default_ignores_scouts
 test_gateway_launch_keeps_one_merged_settings
 test_relaunch_keeps_the_preset
 test_relaunch_harness_change_drops_the_preset
 test_relaunch_refuses_a_broken_preset_before_stopping
+test_relaunch_keeps_the_opt_out
+test_relaunch_refuses_dropping_a_default_project_preset
 
 echo "# all fm-spawn-launch-preset tests passed"

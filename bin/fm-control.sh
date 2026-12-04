@@ -101,7 +101,9 @@
 #              A recorded launch preset (launch_preset=) follows a replacement
 #              that stays on claude and is dropped by a harness change; a kept
 #              preset is checked, and its settings command run, here before
-#              the old agent stops (bin/fm-launch-preset-lib.sh).
+#              the old agent stops (bin/fm-launch-preset-lib.sh). A harness
+#              change that would drop it from a non-no-mistakes ship of a
+#              project with a default preset refuses here too.
 #              The same pre-stop refusal applies to this home's worker tool
 #              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
 #              replacement runtime that cannot hide the listed tools.
@@ -1161,6 +1163,9 @@ resolve_relaunch_profile() {
   if [ -n "$launch_preset" ] && [ "$TARGET_HARNESS" = claude ] && [ "$PRIOR_RECORDED_HARNESS" = claude ]; then
     fm_launch_preset_check "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$launch_preset" claude "$KIND" 0 "$BACKEND" || return 1
     fm_launch_preset_settings "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$launch_preset" '{}' >/dev/null || return 1
+  else
+    fm_launch_preset_relaunch_drop_check "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$(fm_meta_get "$META" project)" \
+      "$KIND" "$(fm_meta_get "$META" mode)" "$launch_preset" "$TARGET_HARNESS" || return 1
   fi
   # Likewise polytoken's launch profile and wiring refusals
   # (bin/fm-polytoken-lib.sh owns them). The launch owner retires the prior

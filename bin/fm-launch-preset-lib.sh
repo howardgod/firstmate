@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # fm-launch-preset-lib.sh - the single owner of the opt-in per-spawn launch
 # preset for Claude Code workers: reading config/launch-presets/<name>.json,
-# every refusal, which preset arguments firstmate's own flags replace, and how
-# a preset's arguments, environment, and settings are rendered into the launch.
+# every refusal, which preset arguments firstmate's own flags replace, how
+# a preset's arguments, environment, and settings are rendered into the launch,
+# and reading a project's default preset from config/project-launch-preset.
 #
 # docs/configuration.md "Launch presets (config/launch-presets)" owns the
 # operator-facing contract: the file schema, the rules by which firstmate's
@@ -255,4 +256,59 @@ fm_launch_preset_settings() {
     return 1
   }
   printf '%s\n' "$merged"
+}
+
+# fm_launch_preset_project_default <config-dir> <project-name>
+# Prints the launch preset config/project-launch-preset declares as
+# <project-name>'s default, or nothing when the file is absent or names no
+# default for that project. One `<project-name> <preset-name>` line per
+# project: the preset is the last whitespace-separated field, so the name
+# before it may contain spaces; blank lines and lines whose first non-blank
+# character is `#` are ignored. A line without both fields, a project named
+# twice, or an unreadable file prints one error line and returns 1, because a
+# misread default would let a ship launch without the gates its preset carries.
+fm_launch_preset_project_default() {
+  local config=$1 project=$2 file line name preset found='' seen=$'\n'
+  file="$config/project-launch-preset"
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    echo "error: $file is not a readable file, so no project's default launch preset can be read; fix or remove it" >&2
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case "$line" in '' | '#'*) continue ;; esac
+    preset=${line##*[[:space:]]}
+    name=${line%"$preset"}
+    name=${name%"${name##*[![:space:]]}"}
+    if [ -z "$name" ]; then
+      echo "error: $file line '$line' needs <project-name> <preset-name>" >&2
+      return 1
+    fi
+    case "$seen" in
+    *$'\n'"$name"$'\n'*)
+      echo "error: $file names project '$name' twice" >&2
+      return 1
+      ;;
+    esac
+    seen="$seen$name"$'\n'
+    [ "$name" != "$project" ] || found=$preset
+  done <"$file"
+  [ -z "$found" ] || printf '%s\n' "$found"
+}
+
+# fm_launch_preset_relaunch_drop_check <config-dir> <project-dir> <kind> <mode> <preset> <target-harness>
+# A relaunch onto another harness drops the task's recorded <preset>. For a
+# ship of a project that declares a default preset, that is refused unless the
+# ship's mode is no-mistakes: such a ship runs either a launch preset or the
+# no-mistakes pipeline, never neither. Returns 0 when the drop is allowed;
+# otherwise prints one error line and returns 1.
+fm_launch_preset_relaunch_drop_check() {
+  local config=$1 project=$2 kind=$3 mode=$4 preset=$5 harness=$6 default
+  [ "$kind" = ship ] && [ -n "$preset" ] && [ "$mode" != no-mistakes ] || return 0
+  default=$(fm_launch_preset_project_default "$config" "$(basename "$project")") || return 1
+  [ -n "$default" ] || return 0
+  echo "error: relaunching onto $harness would drop launch preset $preset from this $mode ship, but project $(basename "$project") declares default launch preset $default in config/project-launch-preset, so its ships run either a launch preset or the no-mistakes pipeline; relaunch on claude instead" >&2
+  return 1
 }

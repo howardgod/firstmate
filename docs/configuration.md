@@ -1822,8 +1822,8 @@ The file stays in the primary home and is not inherited or copied into the secon
 ## Launch presets (config/launch-presets)
 
 A launch preset adds Claude Code arguments, environment, and settings to one worker's launch, so a ship or scout can run with a plugin directory, extra hooks, a narrower settings scope, or Remote Control without changing how any other worker starts.
-Presets are opt-in and local: each is the gitignored file `config/launch-presets/<name>.json` in the launching home, and nothing reads it until a spawn names it with `bin/fm-spawn.sh ... --launch-preset <name>`.
-Without the flag, every launch is unchanged.
+Presets are opt-in and local: each is the gitignored file `config/launch-presets/<name>.json` in the launching home, and nothing reads it until a spawn names it with `bin/fm-spawn.sh ... --launch-preset <name>` or a ship's project declares it as its [default](#project-default-preset).
+Without the flag or a project default, every launch is unchanged.
 Presets apply to ships and scouts on the `claude` harness only, and they are not inherited into secondmate homes.
 
 ### Preset file
@@ -1879,7 +1879,33 @@ The spawn refuses, naming the reason, before any endpoint, local copy, or task r
 - the preset is used with another harness, a raw launch command, a secondmate, or `backend=t3code`.
 
 The spawn line and the task record carry the preset as `launch_preset=`.
-A relaunch that stays on `claude` re-reads the preset file and replays it, and checks it before the running worker stops; a relaunch onto another harness drops it.
+A relaunch that stays on `claude` re-reads the preset file and replays it, and checks it before the running worker stops; a relaunch onto another harness drops it, except as [the project default](#project-default-preset) refuses.
+
+### Project default preset
+
+The optional local, gitignored `config/project-launch-preset` in the launching home names the preset every ship of a project gets, so leaving the preset out is a recorded decision rather than an omission.
+It holds one line per project:
+
+```text
+# every ship of these projects launches with pstack
+TestDrive pstack
+```
+
+The name is the project's registered name, which is its clone directory name and may contain spaces, and the preset name is the last field on the line.
+Blank lines and lines whose first non-blank character is `#` are ignored.
+A line without both fields, a project named twice, or an unreadable file refuses every fresh ship spawn from that home until it is fixed, rather than guessing whether a default was meant.
+
+| Ship spawn of a project with a default | What happens |
+| --- | --- |
+| No preset flag | The default is applied exactly as if `--launch-preset <default>` were passed, so a launch that cannot use it, such as another harness or a raw launch command, is refused. |
+| `--launch-preset <name>` | The named preset wins and is recorded as `launch_preset=<name>`. |
+| `--no-launch-preset "<reason>"` with `--mode no-mistakes` | No preset; the single-line reason is recorded as `no_launch_preset=` in the task record. |
+| `--no-launch-preset` with `--mode direct-PR` or `local-only` | Refused: a ship of such a project runs either a launch preset or the no-mistakes pipeline, never neither. |
+
+`--no-launch-preset` is also refused without a reason, together with `--launch-preset`, on a scout or secondmate, with `--relaunch`, and for a project that declares no default.
+A relaunch keeps the task's recorded choice and never reads the default, so an opted-out ship stays opted out and an earlier ship gains no preset.
+A relaunch onto another harness that would drop the recorded preset from a ship whose mode is not no-mistakes is refused, before the running worker stops, while its project declares a default.
+Scouts and secondmates never receive a default, and a project without a line spawns exactly as before.
 
 ### Narrowing the settings scope
 
