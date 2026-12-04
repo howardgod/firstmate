@@ -267,14 +267,16 @@ write_project_default() {
   printf '%s\n' "$@" > "$home/config/project-launch-preset"
 }
 
-REASON="harness bake-off & 'codex' comparison"
+# A reason with shell-hostile and non-ASCII characters must be kept byte for byte.
+REASON="harness bake-off & 'codex' 比較"
 
 test_project_default_applied() {
   local id=lp-default-a1 out status seen
   make_case default "$id"
   write_kit_preset "$HOME_DIR" "$CASE_DIR/preset-settings"
   write_project_default "$HOME_DIR" '# the project under test' "$(basename "$PROJ_DIR") kit"
-  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode direct-PR --yolo off --harness claude --model fm-model)
+  # Spelled "<dir>/." so the default must be matched on the resolved clone name.
+  out=$(run_case_spawn "$id" "$PROJ_DIR/." --mode direct-PR --yolo off --harness claude --model fm-model)
   status=$?
   expect_code 0 "$status" "a ship of a project with a default preset should launch"$'\n'"$out"
   assert_contains "$out" 'launch_preset=kit' "the spawned line did not name the default preset"

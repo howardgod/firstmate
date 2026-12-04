@@ -1357,8 +1357,8 @@ fi
 # the project-dependent checks run where the default is resolved below.
 if [ "$NO_LAUNCH_PRESET_SET" -eq 1 ]; then
   case "$NO_LAUNCH_PRESET" in
-  '' | *[![:print:]]*)
-    echo 'error: --no-launch-preset requires a non-empty, single-line, printable reason, which the task record keeps' >&2
+  '' | *[[:cntrl:]]*)
+    echo 'error: --no-launch-preset requires a non-empty, single-line reason without control characters, which the task record keeps' >&2
     exit 1
     ;;
   esac
@@ -3780,6 +3780,7 @@ fi
 # opt-out, and never reads the project default; a fresh ship takes its
 # project's default unless --launch-preset or --no-launch-preset decided.
 LAUNCH_PRESET_DEFAULT=
+LAUNCH_PRESET_PROJECT=
 if [ "$RELAUNCH" -eq 1 ]; then
   NO_LAUNCH_PRESET=$(fm_meta_get "$RELAUNCH_META" no_launch_preset)
   RELAUNCH_RECORDED_PRESET=$(fm_meta_get "$RELAUNCH_META" launch_preset)
@@ -3789,14 +3790,21 @@ if [ "$RELAUNCH" -eq 1 ]; then
     fm_launch_preset_relaunch_drop_check "$CONFIG" "$PROJ" "$KIND" "$MODE" "$RELAUNCH_RECORDED_PRESET" "$HARNESS" || exit 1
   fi
 elif [ "$KIND" = ship ]; then
-  LAUNCH_PRESET_DEFAULT=$(fm_launch_preset_project_default "$CONFIG" "$(basename "$(resolve_project_dir_arg "$PROJ")")") || exit 1
+  # The registered name is the resolved clone directory's name, so "proj/."
+  # or a trailing slash finds the same default as "proj".
+  LAUNCH_PRESET_PROJECT=$(cd "$(resolve_project_dir_arg "$PROJ")" 2>/dev/null && pwd) || {
+    echo "error: project directory '$PROJ' cannot be resolved, so its default launch preset cannot be read" >&2
+    exit 1
+  }
+  LAUNCH_PRESET_PROJECT=$(basename "$LAUNCH_PRESET_PROJECT")
+  LAUNCH_PRESET_DEFAULT=$(fm_launch_preset_project_default "$CONFIG" "$LAUNCH_PRESET_PROJECT") || exit 1
   if [ "$NO_LAUNCH_PRESET_SET" -eq 1 ]; then
     [ -n "$LAUNCH_PRESET_DEFAULT" ] || {
-      echo "error: --no-launch-preset has nothing to opt out of: config/project-launch-preset declares no default launch preset for project $(basename "$(resolve_project_dir_arg "$PROJ")")" >&2
+      echo "error: --no-launch-preset has nothing to opt out of: config/project-launch-preset declares no default launch preset for project $LAUNCH_PRESET_PROJECT" >&2
       exit 1
     }
     [ "$MODE" = no-mistakes ] || {
-      echo "error: --no-launch-preset is refused with --mode $MODE: a ship of project $(basename "$(resolve_project_dir_arg "$PROJ")") runs either its default launch preset $LAUNCH_PRESET_DEFAULT or the no-mistakes pipeline; keep the preset, or pass --mode no-mistakes with the reason" >&2
+      echo "error: --no-launch-preset is refused with --mode $MODE: a ship of project $LAUNCH_PRESET_PROJECT runs either its default launch preset $LAUNCH_PRESET_DEFAULT or the no-mistakes pipeline; keep the preset, or pass --mode no-mistakes with the reason" >&2
       exit 1
     }
   elif [ "$LAUNCH_PRESET_SET" -eq 0 ]; then
@@ -3807,7 +3815,7 @@ CLAUDE_PRESET_SETTINGS=
 if [ -n "$LAUNCH_PRESET" ]; then
   fm_launch_preset_check "$CONFIG" "$LAUNCH_PRESET" "$HARNESS" "$KIND" "$RAW_LAUNCH" "$BACKEND" || {
     [ "$LAUNCH_PRESET_SET" -eq 1 ] || [ "$RELAUNCH" -eq 1 ] ||
-      echo "error: launch preset $LAUNCH_PRESET is project $(basename "$(resolve_project_dir_arg "$PROJ")")'s default in config/project-launch-preset, applied because the spawn named no preset; launch it on claude, or pass --mode no-mistakes --no-launch-preset \"<reason>\"" >&2
+      echo "error: launch preset $LAUNCH_PRESET is project $LAUNCH_PRESET_PROJECT's default in config/project-launch-preset, applied because the spawn named no preset; launch it on claude, or pass --mode no-mistakes --no-launch-preset \"<reason>\"" >&2
     exit 1
   }
   CLAUDE_PRESET_SETTINGS=$(fm_launch_preset_settings "$CONFIG" "$LAUNCH_PRESET" "$CLAUDE_WORKER_SETTINGS") || exit 1
