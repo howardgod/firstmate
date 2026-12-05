@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--require-verdict] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-preset <name>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--require-verdict] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-preset <name>|--no-launch-preset <reason>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--gateway cliproxy] [--gateway-provider <provider>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-preset <name>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
@@ -566,10 +566,19 @@
 # Launch preset (config/launch-presets/<name>.json, --launch-preset <name>):
 #   Opt-in, Claude-only, and chosen per ship or scout spawn. The named preset
 #   adds claude arguments, environment, PATH directories, and settings to that
-#   one worker's launch; without the flag every launch is unchanged. The
-#   preset is recorded as launch_preset= in the task record and on the spawned
-#   line. A relaunch that stays on claude re-reads and replays it, a harness
-#   change drops it, and --relaunch refuses the flag itself.
+#   one worker's launch; without the flag, and without a project default, every
+#   launch is unchanged. The preset is recorded as launch_preset= in the task
+#   record and on the spawned line. A relaunch that stays on claude re-reads
+#   and replays it, a harness change drops it, and --relaunch refuses the flag
+#   itself.
+# Project default preset (config/project-launch-preset, --no-launch-preset <reason>):
+#   A fresh ship whose project has a declared default and no --launch-preset
+#   gets that default, checked like a named preset, so a launch that cannot
+#   use it (another harness, a raw launch) refuses. --launch-preset <name>
+#   still wins. --no-launch-preset <reason> opts the ship out, only with
+#   --mode no-mistakes, and the reason is recorded as no_launch_preset=. A
+#   relaunch keeps the recorded choice and never reads the default; scouts and
+#   secondmates never get it.
 #   docs/configuration.md "Launch presets" owns the file schema, the rules by
 #   which firstmate's own flags, settings, and environment win, and what is
 #   refused; bin/fm-launch-preset-lib.sh implements them.
@@ -1090,6 +1099,8 @@ ACCOUNT_ARG=
 ACCOUNT_SET=0
 LAUNCH_PRESET=
 LAUNCH_PRESET_SET=0
+NO_LAUNCH_PRESET=
+NO_LAUNCH_PRESET_SET=0
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1165,6 +1176,10 @@ for a in "$@"; do
     launch-preset)
       LAUNCH_PRESET=$a
       LAUNCH_PRESET_SET=1
+      ;;
+    no-launch-preset)
+      NO_LAUNCH_PRESET=$a
+      NO_LAUNCH_PRESET_SET=1
       ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
@@ -1260,6 +1275,11 @@ for a in "$@"; do
     LAUNCH_PRESET=${a#--launch-preset=}
     LAUNCH_PRESET_SET=1
     ;;
+  --no-launch-preset) want_value="no-launch-preset" ;;
+  --no-launch-preset=*)
+    NO_LAUNCH_PRESET=${a#--no-launch-preset=}
+    NO_LAUNCH_PRESET_SET=1
+    ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1333,6 +1353,24 @@ fi
   echo "error: --launch-preset applies to ships and scouts; a secondmate launches on its own configured profile" >&2
   exit 1
 }
+# --no-launch-preset opts one ship out of its project's default launch preset;
+# the project-dependent checks run where the default is resolved below.
+if [ "$NO_LAUNCH_PRESET_SET" -eq 1 ]; then
+  case "$NO_LAUNCH_PRESET" in
+  '' | *[[:cntrl:]]*)
+    echo 'error: --no-launch-preset requires a non-empty, single-line reason without control characters, which the task record keeps' >&2
+    exit 1
+    ;;
+  esac
+  [ "$LAUNCH_PRESET_SET" -eq 0 ] || {
+    echo "error: --no-launch-preset and --launch-preset contradict each other; pass one" >&2
+    exit 1
+  }
+  [ "$KIND" = ship ] || {
+    echo "error: --no-launch-preset applies to ship spawns only; a scout or secondmate never receives a project's default launch preset" >&2
+    exit 1
+  }
+fi
 # A parent-delivered carrier replaces this home's own resolution, so it is
 # refused unless it is a secondmate spawn carrying a strictly valid W3C value.
 # Nothing else may reach the pane's TRACEPARENT export.
@@ -1402,6 +1440,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
   [ "$LAUNCH_PRESET_SET" -eq 0 ] || {
     echo "error: --relaunch reuses the task's recorded launch preset; --launch-preset cannot override it" >&2
+    exit 1
+  }
+  [ "$NO_LAUNCH_PRESET_SET" -eq 0 ] || {
+    echo "error: --relaunch reuses the task's recorded launch preset choice; --no-launch-preset cannot override it" >&2
     exit 1
   }
 else
@@ -2331,6 +2373,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ "$HERDR_RESUME_LOCK_WAIT" -eq 0 ] || shared_args+=(--herdr-resume-lock-wait)
   [ "$ACCOUNT_SET" -eq 0 ] || shared_args+=(--account "$ACCOUNT_ARG")
   [ "$LAUNCH_PRESET_SET" -eq 0 ] || shared_args+=(--launch-preset "$LAUNCH_PRESET")
+  [ "$NO_LAUNCH_PRESET_SET" -eq 0 ] || shared_args+=(--no-launch-preset "$NO_LAUNCH_PRESET")
   for pair in "${POS[@]}"; do
     case "$pair" in
     *=*) : ;;
@@ -3733,13 +3776,48 @@ else
 fi
 # Launch preset (header above): checked, and its settings merged beneath the
 # worker settings, before any endpoint, worktree, or record exists. A relaunch
-# replays the recorded preset while the task stays on claude.
-if [ "$RELAUNCH" -eq 1 ] && [ "$HARNESS" = claude ] && [ "$RELAUNCH_PRIOR_HARNESS" = claude ]; then
-  LAUNCH_PRESET=$(fm_meta_get "$RELAUNCH_META" launch_preset)
+# replays the recorded preset while the task stays on claude, keeps a recorded
+# opt-out, and never reads the project default; a fresh ship takes its
+# project's default unless --launch-preset or --no-launch-preset decided.
+LAUNCH_PRESET_DEFAULT=
+LAUNCH_PRESET_PROJECT=
+if [ "$RELAUNCH" -eq 1 ]; then
+  NO_LAUNCH_PRESET=$(fm_meta_get "$RELAUNCH_META" no_launch_preset)
+  RELAUNCH_RECORDED_PRESET=$(fm_meta_get "$RELAUNCH_META" launch_preset)
+  if [ "$HARNESS" = claude ] && [ "$RELAUNCH_PRIOR_HARNESS" = claude ]; then
+    LAUNCH_PRESET=$RELAUNCH_RECORDED_PRESET
+  else
+    fm_launch_preset_relaunch_drop_check "$CONFIG" "$PROJ" "$KIND" "$MODE" "$RELAUNCH_RECORDED_PRESET" "$HARNESS" || exit 1
+  fi
+elif [ "$KIND" = ship ]; then
+  # The registered name is the resolved clone directory's name, so "proj/."
+  # or a trailing slash finds the same default as "proj".
+  LAUNCH_PRESET_PROJECT=$(cd "$(resolve_project_dir_arg "$PROJ")" 2>/dev/null && pwd) || {
+    echo "error: project directory '$PROJ' cannot be resolved, so its default launch preset cannot be read" >&2
+    exit 1
+  }
+  LAUNCH_PRESET_PROJECT=$(basename "$LAUNCH_PRESET_PROJECT")
+  LAUNCH_PRESET_DEFAULT=$(fm_launch_preset_project_default "$CONFIG" "$LAUNCH_PRESET_PROJECT") || exit 1
+  if [ "$NO_LAUNCH_PRESET_SET" -eq 1 ]; then
+    [ -n "$LAUNCH_PRESET_DEFAULT" ] || {
+      echo "error: --no-launch-preset has nothing to opt out of: config/project-launch-preset declares no default launch preset for project $LAUNCH_PRESET_PROJECT" >&2
+      exit 1
+    }
+    [ "$MODE" = no-mistakes ] || {
+      echo "error: --no-launch-preset is refused with --mode $MODE: a ship of project $LAUNCH_PRESET_PROJECT runs either its default launch preset $LAUNCH_PRESET_DEFAULT or the no-mistakes pipeline; keep the preset, or pass --mode no-mistakes with the reason" >&2
+      exit 1
+    }
+  elif [ "$LAUNCH_PRESET_SET" -eq 0 ]; then
+    LAUNCH_PRESET=$LAUNCH_PRESET_DEFAULT
+  fi
 fi
 CLAUDE_PRESET_SETTINGS=
 if [ -n "$LAUNCH_PRESET" ]; then
-  fm_launch_preset_check "$CONFIG" "$LAUNCH_PRESET" "$HARNESS" "$KIND" "$RAW_LAUNCH" "$BACKEND" || exit 1
+  fm_launch_preset_check "$CONFIG" "$LAUNCH_PRESET" "$HARNESS" "$KIND" "$RAW_LAUNCH" "$BACKEND" || {
+    [ "$LAUNCH_PRESET_SET" -eq 1 ] || [ "$RELAUNCH" -eq 1 ] ||
+      echo "error: launch preset $LAUNCH_PRESET is project $LAUNCH_PRESET_PROJECT's default in config/project-launch-preset, applied because the spawn named no preset; launch it on claude, or pass --mode no-mistakes --no-launch-preset \"<reason>\"" >&2
+    exit 1
+  }
   CLAUDE_PRESET_SETTINGS=$(fm_launch_preset_settings "$CONFIG" "$LAUNCH_PRESET" "$CLAUDE_WORKER_SETTINGS") || exit 1
   [ -z "$CLAUDE_PRESET_SETTINGS" ] || CLAUDE_WORKER_SETTINGS=$CLAUDE_PRESET_SETTINGS
 fi
@@ -7576,7 +7654,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict forge backup_remote backup_prefix model effort gateway gateway_provider launch_preset opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict forge backup_remote backup_prefix model effort gateway gateway_provider launch_preset opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential no_launch_preset", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7614,6 +7692,8 @@ preserve_relaunch_meta() {
   [ -z "$GATEWAY_PROVIDER" ] || echo "gateway_provider=$GATEWAY_PROVIDER"
   # A launch preset only, replayed by a relaunch that stays on claude.
   [ -z "$LAUNCH_PRESET" ] || echo "launch_preset=$LAUNCH_PRESET"
+  # A ship's recorded opt-out from its project's default preset, with the reason.
+  [ -z "$NO_LAUNCH_PRESET" ] || printf 'no_launch_preset=%s\n' "$NO_LAUNCH_PRESET"
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
   # The detected OpenCode major, recorded so fm-control sends the exit key this
   # agent's TUI understands. Written only when a version was resolved, so a
