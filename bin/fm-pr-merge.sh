@@ -15,7 +15,7 @@
 # Usage:
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
 #     [--expected-head <full-sha>]
-#     [--allow-red <check>] [--allow-missing <check>] [--allow-no-pipeline]
+#     [--allow-red <check>]... [--allow-missing <check>]... [--allow-no-pipeline]
 #     [-- <forge merge flags>]
 #   fm-pr-merge.sh -h | --help
 #
@@ -438,7 +438,7 @@ if [ "${#ALLOW_MISSING[@]}" -gt 0 ]; then
 fi
 
 # True when the first argument equals any later one: whether a check name is
-# among the exact names a repeatable waiver flag listed.
+# among the exact names in a list, such as a repeatable waiver flag's names.
 name_in_list() {
   local needle=$1 item
   shift
@@ -1276,6 +1276,7 @@ github_verify_mergeable() {
   local json fields line red failed name missing unreported producers pending base_status
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
+  local waived_red=() waived_missing=()
   FM_PR_GITHUB_BEHIND=false
   FM_PR_GITHUB_BASE_STALE=false
   FM_PR_GITHUB_CHECKS_PENDING=false
@@ -1388,11 +1389,13 @@ EOF
   uncovered=''
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    name_in_list "$name" "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}" || {
-      refusals="$refusals  - check '$name' is not green
+    if name_in_list "$name" "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}"; then
+      name_in_list "$name" "${waived_red[@]+"${waived_red[@]}"}" || waived_red+=("$name")
+      continue
+    fi
+    refusals="$refusals  - check '$name' is not green
 "
-      uncovered="${uncovered:+$uncovered, }$name"
-    }
+    uncovered="${uncovered:+$uncovered, }$name"
   done <<EOF
 $red
 EOF
@@ -1420,7 +1423,10 @@ EOF
   else
     while IFS= read -r name; do
       [ -n "$name" ] || continue
-      ! name_in_list "$name" "${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"}" || continue
+      if name_in_list "$name" "${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"}"; then
+        name_in_list "$name" "${waived_missing[@]+"${waived_missing[@]}"}" || waived_missing+=("$name")
+        continue
+      fi
       refusals="$refusals  - required check '$name' has not reported at head $live_head
 "
       FM_PR_GITHUB_UNREPORTED=true
@@ -1453,10 +1459,10 @@ EOF
   fi
   printf 'verified: %s is open and mergeable, with every unwaived required check reported and every unwaived check green at head %s\n' \
     "$URL" "$live_head" >&2
-  for name in "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}"; do
+  for name in "${waived_red[@]+"${waived_red[@]}"}"; do
     printf 'waived red check: %s\n' "$name" >&2
   done
-  for name in "${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"}"; do
+  for name in "${waived_missing[@]+"${waived_missing[@]}"}"; do
     printf 'waived unreported check: %s\n' "$name" >&2
   done
   FM_PR_MERGE_HEAD=$live_head

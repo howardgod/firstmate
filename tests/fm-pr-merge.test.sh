@@ -4699,18 +4699,31 @@ test_allow_red_requires_separate_names() {
 
   # Repeated waivers each cover their own exact name: two waived reds merge,
   # a repeated identical name is harmless, and a third unnamed red refuses.
+  # Only a waiver that matched a red check is reported, once per name.
   case_dir=$(make_case github-allow-red-repeated)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_reds_json "$case_dir" "$head" lint unit
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
-    --allow-red lint --allow-red unit --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    --allow-red lint --allow-red unit --allow-red lint --allow-red docs > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-allow-red-repeated: two named waivers should merge: $(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 88 example/repo --squash
-  assert_grep 'waived red check: lint' "$case_dir/stderr" \
-    "github-allow-red-repeated: the lint waiver was not reported"
-  assert_grep 'waived red check: unit' "$case_dir/stderr" \
-    "github-allow-red-repeated: the unit waiver was not reported"
+  [ "$(grep -c '^waived red check: lint$' "$case_dir/stderr")" = 1 ] \
+    || fail "github-allow-red-repeated: the lint waiver was not reported exactly once: $(cat "$case_dir/stderr")"
+  [ "$(grep -c '^waived red check: unit$' "$case_dir/stderr")" = 1 ] \
+    || fail "github-allow-red-repeated: the unit waiver was not reported exactly once: $(cat "$case_dir/stderr")"
+  assert_no_grep 'waived red check: docs' "$case_dir/stderr" \
+    "github-allow-red-repeated: a waiver for an absent check was reported"
+
+  case_dir=$(make_case github-allow-red-green)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
+    --allow-red ci > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-allow-red-green: a waiver for a green check should still merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 90 example/repo --squash
+  assert_no_grep 'waived red check' "$case_dir/stderr" \
+    "github-allow-red-green: a waiver for a green check was reported"
 
   case_dir=$(make_case github-allow-red-third-red)
   mkdir -p "$case_dir/wt"
@@ -5527,10 +5540,17 @@ test_allow_missing_follows_the_allow_red_rules() {
   case_dir=$(make_case github-allow-missing-repeated)
   add_gh_mocks "$case_dir" "$head"
   write_github_required "$case_dir" ruleset:validate ruleset:e2e
-  run_required_case "$case_dir" 101 --allow-missing validate --allow-missing e2e --allow-missing validate
+  run_required_case "$case_dir" 101 --allow-missing validate --allow-missing e2e --allow-missing validate \
+    --allow-missing ci --allow-missing docs
   expect_code 0 "$RC" "allow-missing-repeated: two named waivers should merge: $(cat "$case_dir/stderr")"
-  assert_grep 'waived unreported check: e2e' "$case_dir/stderr" \
-    "allow-missing-repeated: the e2e waiver was not reported"
+  [ "$(grep -c '^waived unreported check: validate$' "$case_dir/stderr")" = 1 ] \
+    || fail "allow-missing-repeated: the validate waiver was not reported exactly once: $(cat "$case_dir/stderr")"
+  [ "$(grep -c '^waived unreported check: e2e$' "$case_dir/stderr")" = 1 ] \
+    || fail "allow-missing-repeated: the e2e waiver was not reported exactly once: $(cat "$case_dir/stderr")"
+  assert_no_grep 'waived unreported check: ci' "$case_dir/stderr" \
+    "allow-missing-repeated: a waiver for a reported green check was reported"
+  assert_no_grep 'waived unreported check: docs' "$case_dir/stderr" \
+    "allow-missing-repeated: a waiver for an unrequired check was reported"
 
   case_dir=$(make_case github-allow-missing-third)
   add_gh_mocks "$case_dir" "$head"
