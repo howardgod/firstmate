@@ -17,7 +17,9 @@
 # while an away record (state/.afk-contract, never quiet mode's) exists an
 # item held for the captain is never rechecked at all, in either posture.
 # While state/.afk exists, the daemon owns triage and this watcher queues and exits
-# on every wake. Printed reason lines:
+# on every wake. In normal mode a recovery whose queue holds only merge-landed
+# rows for tasks already cleaned up is settled without a wake and recorded in
+# state/.wake-settled.log (settle_cleaned_merge_echoes). Printed reason lines:
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
 #                          span has a captain-relevant event OR a no-verb signal lacks
 #                          positive execution evidence, unless afk is active
@@ -3975,7 +3977,9 @@ startup_lock_failed() {
   exit 1
 }
 WATCHER_RECOVERY_PENDING=0
-if [ -n "${FM_LOCK_RECOVERED_PID:-}" ]; then
+# Kept apart because every later lock acquisition clears FM_LOCK_RECOVERED_PID.
+WATCHER_RECOVERED_LOCK_PID=${FM_LOCK_RECOVERED_PID:-}
+if [ -n "$WATCHER_RECOVERED_LOCK_PID" ]; then
   WATCHER_RECOVERY_PENDING=1
 fi
 if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" != 1 ] \
@@ -4084,6 +4088,66 @@ rerecord_device_shifted_pr_poll() {  # <id>
   return 0
 }
 
+# A `check: merge landed: <id> <url>` row (bin/fm-merge-outcome-lib.sh) asks
+# firstmate to clean up the task whose PR merged. bin/fm-teardown.sh removes
+# state/<id>.meta only after proving the work landed, and then refreshes the
+# project clone, so a row whose task has no record left asks for nothing. A
+# merge firstmate performs itself queues that row during its own turn, after
+# the same turn usually ran the cleanup, which is why it otherwise comes back
+# as a recovery wake firstmate can only acknowledge.
+# Returns 0 after settling a recovery whose queue holds only such rows: each
+# row is first appended to state/.wake-settled.log, then the rows and the
+# recovery generation are retired through bin/fm-wake-drain.sh's own
+# acknowledgement, which presents nothing and so leaves unread status for the
+# next drain. Returns 1, and the caller wakes as before, on any other row, an
+# empty queue, a failed record or acknowledgement, a queue still holding rows
+# afterwards, a watcher that recovered a dead predecessor's lock, or while the
+# away record exists (the daemon owns triage there).
+settle_cleaned_merge_echoes() {
+  local rows line rest seq kind key payload id url cutoff=0 generation now tab=$'\t'
+  ! afk_present || return 1
+  [ -z "$WATCHER_RECOVERED_LOCK_PID" ] || return 1
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  rows=$(cat "$FM_WAKE_QUEUE" 2>/dev/null) || rows=
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 1
+  [ -n "$rows" ] || return 1
+  while IFS= read -r line; do
+    case "$line" in *"$tab"*"$tab"*"$tab"*"$tab"*) ;; *) return 1 ;; esac
+    rest=${line#*"$tab"}
+    seq=${rest%%"$tab"*}; rest=${rest#*"$tab"}
+    kind=${rest%%"$tab"*}; rest=${rest#*"$tab"}
+    key=${rest%%"$tab"*}; payload=${rest#*"$tab"}
+    case "$seq" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$kind" = check ] || return 1
+    case "$payload" in "check: merge landed: "*) ;; *) return 1 ;; esac
+    rest=${payload#"check: merge landed: "}
+    id=${rest%% *}
+    rest=${rest#"$id"}; rest=${rest# }
+    url=${rest%% *}
+    case "${rest#"$url"}" in ''|' away'|' external'|' yolo'|' away-grant') ;; *) return 1 ;; esac
+    [ -n "$url" ] && [ "$key" = "merged-$id-$url" ] || return 1
+    fm_pr_task_id_valid "$id" || return 1
+    [ ! -e "$STATE/$id.meta" ] && [ ! -L "$STATE/$id.meta" ] || return 1
+    [ "$((10#$seq))" -le "$cutoff" ] || cutoff=$((10#$seq))
+  done <<< "$rows"
+  fm_recovery_marker_snapshot "$WATCHER_DOWNTIME_MARKER" || return 1
+  generation=${FM_RECOVERY_MARKER_TOKEN##*:}
+  [ -n "$generation" ] || return 1
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  while IFS= read -r line; do
+    printf '%s\tmerge landed after cleanup\t%s\n' "$now" "$line" || return 1
+  done <<< "$rows" >> "$STATE/.wake-settled.log" || return 1
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_SUPERVISION_ACTOR=main \
+    "$SCRIPT_DIR/fm-wake-drain.sh" --ack-through "$cutoff" --recovery-generation "$generation" \
+    >/dev/null 2>&1 || return 1
+  [ ! -s "$FM_WAKE_QUEUE" ] || return 1
+  fm_recovery_marker_snapshot "$WATCHER_DOWNTIME_MARKER" || return 1
+  [ "$FM_RECOVERY_MARKER_TOKEN" = "acked:${FM_RECOVERY_MARKER_TOKEN#*:}" ] \
+    && [ "${FM_RECOVERY_MARKER_TOKEN##*:}" = "$generation" ] || return 1
+  WATCHER_RECOVERY_PENDING=0
+  triage_log "settled recovery without a wake: merge-landed rows through $cutoff for tasks already cleaned up (state/.wake-settled.log)"
+}
+
 resurface_after_downtime() {
   # Handling successors already have a predecessor-delivered wake on the way.
   # Re-announcing from this cycle is what turned a lost handshake into an
@@ -4097,6 +4161,7 @@ resurface_after_downtime() {
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
     [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ] || return 0
+    ! settle_cleaned_merge_echoes || return 0
     wake "check: rearm-resurface"
   fi
   if [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
@@ -4106,6 +4171,7 @@ resurface_after_downtime() {
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
   fi
+  ! settle_cleaned_merge_echoes || return 0
   wake "check: rearm-resurface"
 }
 
