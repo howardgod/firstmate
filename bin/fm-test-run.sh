@@ -1748,7 +1748,7 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-claude-tool-exclude-live.test.sh
       printf '%s\n' __script__:fm-api-error-stop-live.test.sh
       ;;
-    bin/fm-api-error-lib.sh|tests/fixtures/claude-api-error-*.txt)
+    bin/fm-api-error-lib.sh|tests/captures/claude-2.1.337-api-error/*)
       # The API-error stop law: its watcher behavior suite and its live guard
       # against the installed Claude Code.
       printf '%s\n' __script__:fm-watch-api-error-nudge.test.sh

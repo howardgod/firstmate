@@ -4,7 +4,7 @@
 # sent the fixed continue message through its steering inbox on a backoff
 # schedule, even under a paused-until declaration, and firstmate is woken only
 # once those attempts are spent. Panes are real Claude Code 2.1.337 captures
-# (tests/fixtures/claude-api-error-*.txt); tmux is a fake that serves them and
+# (tests/captures/claude-2.1.337-api-error/); tmux is a fake that serves them and
 # logs every keystroke the watcher sends.
 set -u
 
@@ -12,9 +12,11 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$ROOT/bin/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-api-error-lib.sh
+. "$ROOT/bin/fm-api-error-lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-watch-api-error-nudge-tests)
-FIX="$ROOT/tests/fixtures"
+CAPS="$ROOT/tests/captures/claude-2.1.337-api-error"
 WINDOW="test:fm-worker"
 TASK=worker
 
@@ -78,11 +80,34 @@ wait_doorbells() {
   return 1
 }
 
+# cycles <dir> <pid> <n>: <n> complete poll cycles with the watcher still alive.
+cycles() {
+  local i=0
+  while [ "$i" -lt "$3" ]; do
+    wait_poll_cycle "$1/state" "$2" || return 1
+    i=$((i + 1))
+  done
+}
+
 until_utc() { date -u -d "@$(( $(date +%s) + 7200 ))" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$(( $(date +%s) + 7200 ))" +%Y-%m-%dT%H:%MZ; }
+
+# A session started with `claude -n <name>` titles the rule above the composer;
+# both signals must survive that shape.
+test_named_session_titled_rule_is_recognized() {
+  local pane titled out
+  titled='─────────────────────── worker ─'
+  pane=$(awk -v t="$titled" '{ l[NR] = $0 } END { for (i = 1; i <= NR; i++) { if (i < NR && index(l[i], "─") == 1 && index(l[i + 1], "❯") == 1) print t; else print l[i] } }' "$CAPS/529-overloaded.pane")
+  printf '%s\n' "$pane" | grep -qF "$titled" || fail "the titled-rule fixture was not built"
+  out=$(fm_api_error_stop_line claude "$pane") || fail "a named session's 529 stop was not recognized"
+  case "$out" in "API Error: Repeated 529"*) ;; *) fail "a named session's error row was not read: $out" ;; esac
+  out=$(fm_api_error_stop_line claude "$(printf '%s\n' "$pane" | tail -n 4)") \
+    || fail "a named session's resend placeholder alone was not recognized"
+  pass "a named session's titled composer rule keeps both API-error signals readable"
+}
 
 test_paused_529_stop_is_nudged_backed_off_then_escalated() {
   local dir pid t1 t2 t3 body
-  dir=$(make_worker paused-529 "$FIX/claude-api-error-529.txt" \
+  dir=$(make_worker paused-529 "$CAPS/529-overloaded.pane" \
     "paused: final verification, second opinion running until $(until_utc)")
   run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 2 3' FM_API_ERROR_NUDGE_SETTLE_SECS=1
   pid=$!
@@ -109,7 +134,7 @@ test_paused_529_stop_is_nudged_backed_off_then_escalated() {
 
 test_attempt_count_survives_a_watcher_restart() {
   local dir pid
-  dir=$(make_worker restart-529 "$FIX/claude-api-error-529.txt" "working: implementing")
+  dir=$(make_worker restart-529 "$CAPS/529-overloaded.pane" "working: implementing")
   run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 600 600'
   pid=$!
   wait_doorbells "$dir" 1 || { reap "$pid"; fail "no first continue doorbell before the restart"; }
@@ -117,8 +142,7 @@ test_attempt_count_survives_a_watcher_restart() {
   ack_stopped_cycle "$dir/state" >/dev/null 2>&1 || true
   run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 600 600'
   pid=$!
-  wait_poll_cycle "$dir/state" "$pid" || { reap "$pid"; fail "the restarted watcher exited: $(cat "$dir/watch.out")"; }
-  wait_poll_cycle "$dir/state" "$pid" || { reap "$pid"; fail "the restarted watcher exited: $(cat "$dir/watch.out")"; }
+  cycles "$dir" "$pid" 2 || { reap "$pid"; fail "the restarted watcher exited: $(cat "$dir/watch.out")"; }
   reap "$pid"
   [ "$(doorbells "$dir")" = 1 ] || fail "a watcher restart repeated the attempt ($(doorbells "$dir") doorbells)"
   [ ! -s "$dir/watch.out" ] || fail "a restart inside the backoff must not wake firstmate: $(cat "$dir/watch.out")"
@@ -127,19 +151,19 @@ test_attempt_count_survives_a_watcher_restart() {
 
 test_normal_paused_idle_pane_is_not_steered() {
   local dir pid
-  dir=$(make_worker paused-idle "$FIX/claude-api-error-529.txt" \
+  dir=$(make_worker paused-idle "$CAPS/529-overloaded.pane" \
     "paused: waiting on CI until $(until_utc)")
   # The same real pane after a normal turn: the error answered by a finished
   # reply, idle composer. Hand-built from the real rows.
   {
-    sed -n '1,4p' "$FIX/claude-api-error-529.txt"
-    printf '\n❯ : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg\n\n⏺ Done for now; waiting on CI.\n\n'
+    sed -n '1,4p' "$CAPS/529-overloaded.pane"
+    printf '\n❯ : Firstmate instruction waiting: list your steering inbox\n\n⏺ Done for now; waiting on CI.\n\n'
     printf '────────────────────────────────────────\n❯\302\240\n────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n'
   } > "$dir/pane.txt"
   hash_text "$(cat "$dir/pane.txt")" > "$dir/state/.hash-$(watch_window_key "$WINDOW")"
   run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 0 0' FM_API_ERROR_NUDGE_SETTLE_SECS=0
   pid=$!
-  wait_poll_cycle "$dir/state" "$pid" && wait_poll_cycle "$dir/state" "$pid" \
+  cycles "$dir" "$pid" 2 \
     || { reap "$pid"; fail "a normal paused idle pane made the watcher exit: $(cat "$dir/watch.out")"; }
   reap "$pid"
   [ "$(doorbells "$dir")" = 0 ] || fail "a pane whose last output is a normal reply was steered"
@@ -149,11 +173,11 @@ test_normal_paused_idle_pane_is_not_steered() {
 
 test_non_retryable_error_is_not_steered() {
   local dir pid
-  dir=$(make_worker paused-400 "$FIX/claude-api-error-400.txt" \
+  dir=$(make_worker paused-400 "$CAPS/400-invalid-request.pane" \
     "paused: waiting on CI until $(until_utc)")
   run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 0 0' FM_API_ERROR_NUDGE_SETTLE_SECS=0
   pid=$!
-  wait_poll_cycle "$dir/state" "$pid" && wait_poll_cycle "$dir/state" "$pid" \
+  cycles "$dir" "$pid" 2 \
     || { reap "$pid"; fail "a 400 stop made the watcher exit: $(cat "$dir/watch.out")"; }
   reap "$pid"
   [ "$(doorbells "$dir")" = 0 ] || fail "a pane ending on a non-retryable 400 was steered"
@@ -162,7 +186,7 @@ test_non_retryable_error_is_not_steered() {
 
 test_resumed_worker_resets_the_count() {
   local dir pid rec
-  dir=$(make_worker resume-529 "$FIX/claude-api-error-529.txt" \
+  dir=$(make_worker resume-529 "$CAPS/529-overloaded.pane" \
     "paused: final verification, second opinion running until $(until_utc)")
   run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 600 600'
   pid=$!
@@ -172,15 +196,15 @@ test_resumed_worker_resets_the_count() {
   rec=$(find "$dir/state/$TASK.inbox" -maxdepth 1 -name '*.msg' | head -n 1)
   mv "$rec" "$dir/state/$TASK.inbox/handled/"
   {
-    sed -n '1,4p' "$FIX/claude-api-error-529.txt"
+    sed -n '1,4p' "$CAPS/529-overloaded.pane"
     printf '\n⏺ Reading the inbox and resuming.\n\n'
     printf '────────────────────────────────────────\n❯\302\240\n────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n'
   } > "$dir/pane.txt"
-  wait_poll_cycle "$dir/state" "$pid" && wait_poll_cycle "$dir/state" "$pid" && wait_poll_cycle "$dir/state" "$pid" \
+  cycles "$dir" "$pid" 3 \
     || { reap "$pid"; fail "the watcher exited while the worker resumed: $(cat "$dir/watch.out")"; }
   # A later, separate 529 stop starts a fresh episode: its first attempt is due
   # at once (delay 0), which a kept count of 1 would hold for 600s.
-  cp "$FIX/claude-api-error-529.txt" "$dir/pane.txt"
+  cp "$CAPS/529-overloaded.pane" "$dir/pane.txt"
   wait_doorbells "$dir" 2 || { reap "$pid"; fail "a resumed worker's count was not reset: no fresh attempt for a new stop"; }
   reap "$pid"
   [ "$(records "$dir")" = 1 ] || fail "the new episode should write its own continue record"
@@ -188,6 +212,7 @@ test_resumed_worker_resets_the_count() {
   pass "a worker that resumes and produces new output resets the attempt count"
 }
 
+test_named_session_titled_rule_is_recognized
 test_paused_529_stop_is_nudged_backed_off_then_escalated
 test_attempt_count_survives_a_watcher_restart
 test_normal_paused_idle_pane_is_not_steered

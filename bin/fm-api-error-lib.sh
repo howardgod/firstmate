@@ -86,7 +86,8 @@ fm_api_error_stop_line() {  # <harness> <capture>
   esac
 }
 
-# Claude Code: the composer is the last `❯` row directly under a rule row. The
+# Claude Code: the composer is the last `❯` row directly under a rule row (a
+# named session titles that rule, `───── <name> ─`). The
 # transcript above it is split into blocks, each opened by a row that starts in
 # column 0; a few-space indent continues the block, while a deeply indented row
 # is right-aligned furniture (the effort hint) and is skipped. Only the LAST
@@ -100,7 +101,7 @@ _fm_api_error_claude() {  # <capture>
     END {
       comp = 0
       for (i = NR; i > 1; i--) {
-        if (index(line[i], "❯") == 1 && line[i - 1] ~ /^(─)+[[:space:]]*$/) { comp = i; break }
+        if (index(line[i], "❯") == 1 && index(line[i - 1], "─") == 1) { comp = i; break }
       }
       top = comp ? comp - 2 : NR
       placeholder = 0
