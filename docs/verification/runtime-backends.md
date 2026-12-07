@@ -1197,6 +1197,36 @@ ok - opencode (1.18.33): the doorbell reached a real worker, which acted and ack
 OpenCode needed `FM_SEND_INBOX_LIVE_TIMEOUT=560` because its configured model was still mid-turn at the default 240 seconds.
 Pi 0.87.1 was installed but not verified: its configured model returned an account error (`The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account`) before it read the inbox.
 
+## Claude API-error stop
+
+`bin/fm-api-error-lib.sh` owns the rule that an idle worker whose last output is a retryable harness API error is sent a continue message; this record owns the measurement of the Claude Code rendering it reads.
+Verified on 2026-12-07 with Claude Code 2.1.337 on Linux (WSL2), tmux 3.4, an interactive launch in a private tmux server against a local server that answers each `/v1/messages` request with a fixed status, so no model is called.
+
+| Server answer | Last transcript row | Composer placeholder |
+| --- | --- | --- |
+| 529 `overloaded_error` | `∷ API Error: Repeated 529 Overloaded errors. The API is at capacity ...` | `Resend your message to try again` |
+| 500 `api_error` | `∷ API Error: 500 <message>. This is a server-side issue, usually temporary ...` | `Resend your message to try again` |
+| 429 `rate_limit_error` | `∷ API Error: Request rejected (429) · <message>` | `Resend your message to try again` |
+| connection refused | `∷ API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)` | `Resend your message to try again` |
+| 400 `api_error` | `∷ API Error: 400 <message>` | none (empty composer) |
+| 401 `authentication_error` | `∷ Please run /login · API Error: 401 <message>` | `Once fixed, resend your message` |
+
+Findings that shape the contract:
+
+- The placeholder appears only after the four retryable failures, so it is an independent second signal beside the error row's own class.
+- The placeholder draws its first letter as a reverse-video cursor cell and the rest dim, so before its anchored entry in the composer library's idle-placeholder set the empty composer read `pending` and the continue doorbell was never typed.
+- Claude Code fires its `StopFailure` hook (input `"error":"server_error"`) for both the 529 and the connection-refused stop, so the worker's busy record goes idle and the pane reaches the watcher's stale path.
+
+The token-free live guard refreshes this evidence and fails naming the Claude Code version if either signal, the composer verdict, or doorbell delivery drifts:
+
+```sh
+bin/fm-test-run.sh tests/fm-api-error-stop-live.test.sh
+```
+
+```text
+ok - claude 2.1.337 (Claude Code): a 529 stop is recognized by its error line (API Error: Repeated 529 Overloaded errors) and by its composer placeholder, the composer reads empty, and the continue doorbell is submitted
+```
+
 ## Waiting-worker command ceilings
 
 The `# Waiting` section of the ship and scout briefs (`bin/fm-brief.sh`) has a worker hold every external wait inside one blocking shell command, bounded by what its harness lets one command run.

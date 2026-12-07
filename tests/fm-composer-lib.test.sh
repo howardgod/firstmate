@@ -582,6 +582,30 @@ test_matrix_cursor_fully_dim_placeholder() {
   pass "matrix: cursor's fully dim placeholder reads empty; typed text stays pending"
 }
 
+test_matrix_claude_api_error_resend_placeholder() {
+  # Real Claude Code 2.1.337 on tmux after a turn a 529 ended, captured
+  # byte-for-byte: `❯` + U+00A0, then the cell under the cursor in REVERSE VIDEO
+  # (SGR 7) and the rest of `Resend your message to try again` dim (SGR 0;2).
+  # The lone `R` survives ghost stripping, so without the anchored idle entry
+  # the empty composer read `pending` and the API-error continue doorbell
+  # (bin/fm-api-error-lib.sh) was never typed.
+  local rule row screen stripped typed
+  rule="${ESC}[38;5;244m────────────────────────"
+  row="${ESC}[39m❯${NBSP}${ESC}[7mR${ESC}[0;2mesend your message to try again${ESC}[0m"
+  screen="transcript"$'\n'"$rule"$'\n'"$row"$'\n'"$rule"$'\n'"${ESC}[39m  ⏵⏵ auto mode on"
+  stripped=$(printf '%s' "$row" | fm_composer_strip_ghost)
+  fm_composer_normalize_trim_var stripped
+  [ "$stripped" = "❯${NBSP}R" ] || [ "$stripped" = "❯ R" ] || [ "$stripped" = "❯R" ] \
+    || fail "claude's reverse-video remnant must survive ghost stripping, got '$stripped'"
+  assert_screen "claude resend placeholder on tmux" empty "$CAPS_TMUX" "$screen" 2 probe-absent
+  assert_screen "claude resend placeholder on herdr" empty "$CAPS_STYLED" "$screen" '' probe-absent
+  # Typed text is uniformly bright: even the exact placeholder words stay pending.
+  typed="${ESC}[39m❯${NBSP}Resend your message to try again${ESC}[0m"
+  assert_screen "claude typed resend words on tmux" pending "$CAPS_TMUX" \
+    "transcript"$'\n'"$rule"$'\n'"$typed"$'\n'"$rule" 2 probe-absent
+  pass "matrix: claude's API-error resend placeholder reads empty; typed placeholder words stay pending"
+}
+
 test_matrix_herdr_halfblock_rule_bounds_bare_wrap() {
   # Herdr draws a composer's rules with half-block glyphs (▄ above, ▀ below)
   # rather than the box-drawing family. Without treating those as edges, a bare
@@ -1721,6 +1745,7 @@ test_matrix_codex_dim_hint_row
 test_matrix_muse_truecolor_glyph_survives_signal_loss
 test_matrix_cursor_reverse_video_placeholder_remnant
 test_matrix_cursor_fully_dim_placeholder
+test_matrix_claude_api_error_resend_placeholder
 test_matrix_herdr_halfblock_rule_bounds_bare_wrap
 test_matrix_omp_status_row_bounds_bare_composer
 test_matrix_codex_idle_starfield_furniture

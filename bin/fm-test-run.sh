@@ -321,7 +321,7 @@ family_for_basename() {
     fm-wake-queue.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
     fm-codex-stop-park.test.sh|\
     fm-watch-inbox-meta.test.sh|fm-watch-open-decisions.test.sh|\
-    fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|\
+    fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|fm-watch-api-error-nudge.test.sh|\
     fm-watch-triage-wedge-defer.test.sh|fm-task-inbox.test.sh|\
     fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-watch-wedge-cap.test.sh|\
     fm-watch-wedge-cap-unconfigured-parity.test.sh)
@@ -393,7 +393,7 @@ family_for_basename() {
     fm-herdr-submit-confirm-live-e2e.test.sh|\
     fm-backend-rex-composer-live-e2e.test.sh|\
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
-    fm-claude-tool-exclude-live.test.sh)
+    fm-claude-tool-exclude-live.test.sh|fm-api-error-stop-live.test.sh)
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
@@ -739,6 +739,7 @@ tests/fm-agy-harness.test.sh 61228
 tests/fm-agy-primary-live-e2e.test.sh 128
 tests/fm-agy-primary.test.sh 41117
 tests/fm-agy-signals-live-e2e.test.sh 249
+tests/fm-api-error-stop-live.test.sh 250
 tests/fm-approval-failover.test.sh 13745
 tests/fm-ask-user-authority.test.sh 359
 tests/fm-assertions.test.sh 174
@@ -1014,6 +1015,7 @@ tests/fm-wake-drain-unread-status.test.sh 35261
 tests/fm-wake-queue.test.sh 171811
 tests/fm-warm-compact-herdr-live-e2e.test.sh 214
 tests/fm-warm-compact.test.sh 646
+tests/fm-watch-api-error-nudge.test.sh 65430
 tests/fm-watch-arm.test.sh 312734
 tests/fm-watch-checkpoint.test.sh 23882
 tests/fm-watch-inbox-meta.test.sh 369
@@ -1744,6 +1746,13 @@ families_for_changed_path() {
       ;;
     tests/fixtures/fm-claude-request-capture.py)
       printf '%s\n' __script__:fm-claude-tool-exclude-live.test.sh
+      printf '%s\n' __script__:fm-api-error-stop-live.test.sh
+      ;;
+    bin/fm-api-error-lib.sh|tests/captures/claude-2.1.337-api-error/*)
+      # The API-error stop law: its watcher behavior suite and its live guard
+      # against the installed Claude Code.
+      printf '%s\n' __script__:fm-watch-api-error-nudge.test.sh
+      printf '%s\n' __script__:fm-api-error-stop-live.test.sh
       ;;
     .pi/extensions/fm-branch-supervision.ts|.pi/extensions/lib/fm-async-exec.ts|\
     .pi/extensions/lib/fm-branch-dispatch.ts|.pi/extensions/lib/fm-native-contract.ts)

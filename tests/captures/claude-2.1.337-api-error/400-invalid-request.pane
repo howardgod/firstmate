@@ -1,0 +1,40 @@
+❯ say hi
+
+∷ API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary. Try again in a moment. If it persists, check your
+  inference gateway (127.0.0.1:45793).
+
+❯ continue
+
+∷ API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)
+
+❯ continue
+
+∷ API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)
+
+❯ continue
+
+∷ API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)
+
+❯ continue
+
+∷ API Error: 500 lab. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway
+  (127.0.0.1:45793).
+
+❯ continue
+
+∷ API Error: Request rejected (429) · lab
+
+❯ continue
+
+∷ API Error: 400 lab
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
