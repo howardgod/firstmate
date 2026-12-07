@@ -1862,6 +1862,11 @@ handle_wake() {  # <reason> <state>
               decision=$(FM_STATUS_SPAN_ENDPOINT_FILE="$capture" classify_signal "$arg" "$state") ;;
     stale:*" (unread firstmate instruction: stuck-busy "*|stale:*" (steering-inbox busy bookkeeping unwritable: "*)
               decision="escalate|${reason#stale: }" ;;
+    # The watcher already spent its automatic continue attempts on a harness
+    # API-error stop (bin/fm-api-error-lib.sh); a declared wait on the status
+    # log must not absorb it.
+    stale:*" (stopped by harness API error after "*)
+              decision="escalate|${reason#stale: }" ;;
     stale:*)  kind=stale; arg="${reason#stale: }"; stale_detail="${arg#"$arg"}"
               case "$arg" in *" ("*) stale_detail="${arg#*" ("}"; arg="${arg%% \(*}" ;; esac
               dialog_name=$(stale_dialog_name "$stale_detail") || dialog_name=''

@@ -117,6 +117,11 @@
 #                          classification still reads running resets the timer
 #                          while its latest turn boundary is under
 #                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
+#   stale: <window> (stopped by harness API error after <n> automatic continue attempts: <error>)
+#                          an idle pane whose last output is a retryable harness
+#                          API error was sent the fixed continue message on its
+#                          schedule and is still stopped; this outranks any
+#                          declared wait, and bin/fm-api-error-lib.sh owns the rule
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
@@ -293,6 +298,12 @@ WATCH_HOME_EXISTED=0
 # (inbox_steer_check below).
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# A worker a harness API error stopped is nudged, not left idle:
+# bin/fm-api-error-lib.sh owns the recognized errors, the continue message, the
+# attempt schedule and ledger; this watcher supplies the idle stable pane, the
+# ring, and the wake (api_error_stop_tick below).
+# shellcheck source=bin/fm-api-error-lib.sh
+. "$SCRIPT_DIR/fm-api-error-lib.sh"
 # The away-posture record (state/.afk-contract) is the posture in both the
 # attended and the afk session; bin/fm-afk-contract.sh owns its schema and its
 # away-or-quiet reading, which is all this watcher reads (away_record_present
@@ -713,6 +724,47 @@ inbox_steer_check() {  # <window> <task>
       wake "$reason"
       ;;
   esac
+}
+
+# A pane idle and unchanged across polls whose last output is a retryable
+# harness API error is stopped, whatever the worker declared; the law and its
+# schedule are bin/fm-api-error-lib.sh's. 0 when this tick owns the window for
+# this poll (an attempt was made, is not yet due, or firstmate was woken), so
+# the ordinary stale classification must not also handle it; 1 hands the window
+# back. A positively dead or missing endpoint is not stopped by an API error,
+# so it is handed back to the ordinary stale path and recovery.
+api_error_stop_tick() {  # <window> <task> <tail40>
+  local w=$1 task=$2 tail=$3 err action rec backend rc=0 reason now attempts
+  [ -n "$task" ] || return 1
+  fm_api_error_reset_if_acknowledged "$STATE" "$task" || true
+  if ! err=$(fm_api_error_stop_line "$(window_harness "$w")" "$tail"); then
+    fm_api_error_reset "$STATE" "$task"
+    return 1
+  fi
+  backend=$(window_backend "$w")
+  case "$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)" in
+    dead|missing) return 1 ;;
+  esac
+  now=$(date +%s)
+  action=$(fm_api_error_next_action "$STATE" "$task" "$now") || return 1
+  case "$action" in
+    nudge)
+      rec=$(fm_api_error_record_attempt "$STATE" "$task" "$now") || return 1
+      fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || rc=$?
+      triage_log "api-error stop: continue attempt $(fm_api_error_attempts "$STATE" "$task") (ring $rc): $w: $err"
+      ;;
+    escalate)
+      attempts=$(fm_api_error_attempts "$STATE" "$task")
+      reason="stale: $w (stopped by harness API error after $attempts automatic continue attempts: $err)"
+      fm_wake_append stale "$w" "$reason" || exit 1
+      fm_api_error_mark_escalated "$STATE" "$task" || true
+      wake "$reason"
+      ;;
+    *)
+      triage_log "api-error stop: $action: $w: $err"
+      ;;
+  esac
+  return 0
 }
 
 # 0 (benign/absorb) if EVERY task in a no-verb "signal:" wake has positive work
@@ -4615,6 +4667,12 @@ EOF
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"
+      # A harness API error, not the worker, ended the turn: that outranks any
+      # declared wait and every branch below (api_error_stop_tick).
+      if [ "$n" -ge 2 ] && [ "$busy_now" -ne 0 ] && [ "$kind" != secondmate ] \
+        && api_error_stop_tick "$w" "$task" "$tail40"; then
+        continue
+      fi
       if [ "$n" -ge 2 ] && [ "$busy_now" -ne 0 ]; then
         # The pane is idle/stale at hash $h. Triage decides whether this wakes
         # firstmate. Detection itself is unchanged from above.
