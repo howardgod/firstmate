@@ -109,7 +109,7 @@ test_paused_529_stop_is_nudged_backed_off_then_escalated() {
   local dir pid t1 t2 t3 body
   dir=$(make_worker paused-529 "$CAPS/529-overloaded.pane" \
     "paused: final verification, second opinion running until $(until_utc)")
-  run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 2 3' FM_API_ERROR_NUDGE_SETTLE_SECS=1
+  run_watch "$dir" FM_API_ERROR_NUDGE_DELAYS='0 4 8' FM_API_ERROR_NUDGE_SETTLE_SECS=1
   pid=$!
   wait_doorbells "$dir" 1 || { reap "$pid"; fail "a paused worker stopped on a 529 got no continue doorbell: $(cat "$dir/watch.out")"; }
   [ "$(records "$dir")" = 1 ] || { reap "$pid"; fail "the first attempt should write exactly one inbox record"; }
@@ -123,8 +123,13 @@ test_paused_529_stop_is_nudged_backed_off_then_escalated() {
   t1=$(grep 'Firstmate instruction waiting' "$dir/sent.log" | sed -n 1p | cut -d' ' -f1)
   t2=$(grep 'Firstmate instruction waiting' "$dir/sent.log" | sed -n 2p | cut -d' ' -f1)
   t3=$(grep 'Firstmate instruction waiting' "$dir/sent.log" | sed -n 3p | cut -d' ' -f1)
-  [ $((t2 - t1)) -ge 2 ] || fail "the second attempt did not back off its 2s delay ($t1 -> $t2)"
-  [ $((t3 - t2)) -ge 3 ] || fail "the third attempt did not back off its 3s delay ($t2 -> $t3)"
+  # The schedule anchors on the attempt time recorded before each ring, while
+  # this log stamps the keystroke after the ring's pre-checks and settle, in
+  # whole seconds, so a gap may read up to 2s short of its delay. A ring that
+  # did not back off arrives one 1s poll later, far below either bound.
+  [ $((t2 - t1)) -ge 2 ] || fail "the second attempt did not back off its 4s delay ($t1 -> $t2)"
+  [ $((t3 - t2)) -ge 6 ] || fail "the third attempt did not back off its 8s delay ($t2 -> $t3)"
+  [ $((t3 - t2)) -gt $((t2 - t1)) ] || fail "the backoff did not grow between attempts ($t1 -> $t2 -> $t3)"
   grep -F "stale: $WINDOW (stopped by harness API error after 3 automatic continue attempts: API Error: Repeated 529 Overloaded errors." "$dir/watch.out" >/dev/null \
     || fail "the wake does not name the API error: $(cat "$dir/watch.out")"
   FM_STATE_OVERRIDE="$dir/state" "$DRAIN" 2>/dev/null | grep -F "stopped by harness API error" >/dev/null \
