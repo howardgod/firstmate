@@ -66,11 +66,12 @@
 # does not replace it with a newly read head. Omitting the flag keeps the
 # previous behavior: the live head read at verification is the matched value.
 # Reading that state needs gh and jq, and either one absent stops the merge before any
-# state is recorded. An attended --allow-red <check-name> may be passed once,
-# with the name as a separate argument; it waives only checks with that exact
-# name, still requires every other check green, and still binds the head. Its
-# twin, an attended --allow-missing <check-name>, follows the same rules for one
-# required check that has not reported: it waives only that exact name, still
+# state is recorded. An attended --allow-red <check-name> may be repeated, each
+# with the name as a separate argument; each waives only checks with that exact
+# name, every other check must still be green, and the head still binds. A
+# repeated identical name is harmless. Its twin, an attended --allow-missing
+# <check-name>, may be repeated the same way for required checks that have not
+# reported: each waives only that exact name, still
 # requires every other required check to have reported and every check to be
 # green unless separately waived by --allow-red. It matches the required
 # context name even for an app-bound requirement, and never waives an unreadable
@@ -343,7 +344,6 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-red)
       [ -n "${2:-}" ] || { echo "error: --allow-red requires a check name" >&2; exit 2; }
-      [ "${#ALLOW_RED[@]}" -eq 0 ] || { echo "error: --allow-red may be specified only once" >&2; exit 2; }
       ALLOW_RED+=("$2")
       shift 2
       ;;
@@ -353,7 +353,6 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-missing)
       [ -n "${2:-}" ] || { echo "error: --allow-missing requires a check name" >&2; exit 2; }
-      [ "${#ALLOW_MISSING[@]}" -eq 0 ] || { echo "error: --allow-missing may be specified only once" >&2; exit 2; }
       ALLOW_MISSING+=("$2")
       shift 2
       ;;
@@ -399,7 +398,7 @@ if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
   echo "error: --expected-head requires a full lowercase commit sha" >&2
   exit 2
 fi
-# --allow-red names one check run to waive, which only GitHub's per-check
+# --allow-red names check runs to waive, which only GitHub's per-check
 # reading can match. GitLab and Forgejo each collapse their checks into a
 # single head verdict - a head pipeline status and a combined commit status -
 # so there is no per-check name to waive there; GitLab's only waiver is the
@@ -437,6 +436,17 @@ if [ "${#ALLOW_MISSING[@]}" -gt 0 ]; then
       ;;
   esac
 fi
+
+# True when the first argument equals any later one: whether a check name is
+# among the exact names a repeatable waiver flag listed.
+name_in_list() {
+  local needle=$1 item
+  shift
+  for item in "$@"; do
+    [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
 
 caller_has_merge_method() {
   local arg
@@ -1263,7 +1273,7 @@ github_checks_not_green() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers pending base_status
+  local json fields line red failed name missing unreported producers pending base_status
   local total=0 named=0 refusals='' mergeable_refusal=''
   local state='' draft='' mergeable='' merge_state='' live_head='' base=''
   FM_PR_GITHUB_BEHIND=false
@@ -1329,7 +1339,7 @@ FIELDS
   fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    [ "${#ALLOW_RED[@]}" -eq 0 ] || [ "${ALLOW_RED[0]}" != "$name" ] || continue
+    ! name_in_list "$name" "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}" || continue
     FM_PR_GITHUB_CHECKS_FAILED=true
   done <<EOF
 $failed
@@ -1378,13 +1388,7 @@ EOF
   uncovered=''
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    covered=0
-    if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
-      for check in "${ALLOW_RED[@]}"; do
-        [ "$check" = "$name" ] && covered=1
-      done
-    fi
-    [ "$covered" -eq 1 ] || {
+    name_in_list "$name" "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}" || {
       refusals="$refusals  - check '$name' is not green
 "
       uncovered="${uncovered:+$uncovered, }$name"
@@ -1416,7 +1420,7 @@ EOF
   else
     while IFS= read -r name; do
       [ -n "$name" ] || continue
-      [ "${#ALLOW_MISSING[@]}" -gt 0 ] && [ "${ALLOW_MISSING[0]}" = "$name" ] && continue
+      ! name_in_list "$name" "${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"}" || continue
       refusals="$refusals  - required check '$name' has not reported at head $live_head
 "
       FM_PR_GITHUB_UNREPORTED=true
@@ -1449,6 +1453,12 @@ EOF
   fi
   printf 'verified: %s is open and mergeable, with every unwaived required check reported and every unwaived check green at head %s\n' \
     "$URL" "$live_head" >&2
+  for name in "${ALLOW_RED[@]+"${ALLOW_RED[@]}"}"; do
+    printf 'waived red check: %s\n' "$name" >&2
+  done
+  for name in "${ALLOW_MISSING[@]+"${ALLOW_MISSING[@]}"}"; do
+    printf 'waived unreported check: %s\n' "$name" >&2
+  done
   FM_PR_MERGE_HEAD=$live_head
   FM_PR_GITHUB_BASE=$base
 }
