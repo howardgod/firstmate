@@ -567,7 +567,9 @@
 #   Opt-in, Claude-only, and chosen per ship or scout spawn. The named preset
 #   adds claude arguments, environment, PATH directories, and settings to that
 #   one worker's launch; without the flag, and without a project default, every
-#   launch is unchanged. The preset is recorded as launch_preset= in the task
+#   launch is unchanged. A preset's claude_config_dir is exported before the
+#   workspace trust registration and forwarded as the worker's
+#   CLAUDE_CONFIG_DIR, so trust lands in the store the worker reads. The preset is recorded as launch_preset= in the task
 #   record and on the spawned line. A relaunch that stays on claude re-reads
 #   and replays it, a harness change drops it, and --relaunch refuses the flag
 #   itself.
@@ -3891,6 +3893,14 @@ if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
   else
     unset CLAUDE_CONFIG_DIR
   fi
+fi
+# A launch preset's declared Claude config directory is exported the same way,
+# so the trust registration below and the launch's CLAUDE_CONFIG_DIR forwarding
+# both name the store the worker reads (bin/fm-launch-preset-lib.sh refuses it
+# beside a worker account, which names its own).
+if [ -n "$LAUNCH_PRESET" ]; then
+  LAUNCH_PRESET_CONFIG_DIR=$(fm_launch_preset_config_dir "$CONFIG" "$LAUNCH_PRESET" "$WORKER_ACCOUNT") || exit 1
+  [ -z "$LAUNCH_PRESET_CONFIG_DIR" ] || export CLAUDE_CONFIG_DIR=$LAUNCH_PRESET_CONFIG_DIR
 fi
 
 secondmate_registry_value() {

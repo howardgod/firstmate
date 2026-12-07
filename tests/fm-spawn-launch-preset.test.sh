@@ -84,6 +84,7 @@ install_claude_probe() {  # <fakebin>
 for a in "$@"; do printf 'arg:%s\n' "$a"; done
 printf 'env:PRESET_MARK=%s\n' "${PRESET_MARK-unset}"
 printf 'env:PATH=%s\n' "$PATH"
+printf 'env:CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR-unset}"
 SH
   chmod +x "$1/claude"
 }
@@ -222,6 +223,118 @@ test_refusals_before_launch() {
   out=$(run_case_spawn "$id" --secondmate --launch-preset kit); status=$?
   refused_before_launch "$id" "a preset on a secondmate" "applies to ships and scouts" "$out" "$status"
   pass "launch preset: an unknown name, a non-Claude harness, an unknown key, a firstmate-owned environment name, --settings in args, a failing settings command, and a secondmate all refuse before launch with the reason"
+}
+
+# --- claude_config_dir and the claude-wrapper law ---------------------------
+
+# install_claude_wrapper <dir>: an executable `claude` standing in for a
+# wrapper such as a token shim. It reports the config directory the launch
+# gave it and whether that directory's store trusts the directory it runs in,
+# which is exactly what a real Claude worker reads before showing the dialog.
+install_claude_wrapper() {
+  mkdir -p "$1"
+  cat > "$1/claude" <<'SH'
+#!/bin/sh
+printf 'wrapper:CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR-unset}"
+printf 'wrapper:trusted=%s\n' "$(jq -r --arg p "$(pwd -P)" '.projects[$p].hasTrustDialogAccepted // false' \
+  "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null || echo no-store)"
+SH
+  chmod +x "$1/claude"
+}
+
+# trusted_in <store-dir> <path>: the store's hasTrustDialogAccepted for <path>.
+trusted_in() {
+  jq -r --arg p "$(cd "$2" && pwd -P)" '.projects[$p].hasTrustDialogAccepted // false' "$1/.claude.json" 2>/dev/null \
+    || echo no-store
+}
+
+test_claude_wrapper_law() {
+  local id out status
+  id=lp-wrapper-r1
+  make_case wrapper "$id"
+  install_claude_wrapper "$CASE_DIR/wrapper-bin"
+  write_preset "$HOME_DIR" kit "$(jq -n --arg d "$CASE_DIR/wrapper-bin" '{path_prepend: ["/opt/preset-bin", $d]}')"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset whose PATH directory holds a claude wrapper but declares no config directory" \
+    "puts $CASE_DIR/wrapper-bin/claude in front of the worker's claude but declares no claude_config_dir" "$out" "$status"
+  assert_contains "$out" "trust dialog firstmate cannot answer" "the wrapper refusal did not say why it matters"
+  assert_equals no-store "$(trusted_in "$HOME_DIR/user-home" "$WT_DIR")" "a refused preset still registered workspace trust"
+
+  id=lp-nodir-r1
+  make_case nodir "$id"
+  write_preset "$HOME_DIR" kit "$(jq -n --arg d "$CASE_DIR/missing-store" '{claude_config_dir: $d}')"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset whose claude_config_dir does not exist" \
+    "claude_config_dir $CASE_DIR/missing-store is not an existing directory" "$out" "$status"
+
+  id=lp-reldir-r1
+  make_case reldir "$id"
+  write_preset "$HOME_DIR" kit '{"claude_config_dir":"store"}'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset whose claude_config_dir is relative" \
+    "claude_config_dir must be an absolute directory path" "$out" "$status"
+
+  id=lp-envdir-r1
+  make_case envdir "$id"
+  write_preset "$HOME_DIR" kit '{"env":{"CLAUDE_CONFIG_DIR":"/tmp"}}'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset setting CLAUDE_CONFIG_DIR in env" "sets CLAUDE_CONFIG_DIR in env" "$out" "$status"
+  pass "launch preset law: a claude wrapper on the preset's PATH without claude_config_dir, a missing or relative claude_config_dir, and CLAUDE_CONFIG_DIR in env all refuse before launch and before any trust is registered"
+}
+
+test_declared_config_dir_gets_the_trust_and_the_launch() {
+  local id=lp-store-a1 out status seen store
+  make_case store "$id"
+  store="$CASE_DIR/preset-store"
+  mkdir -p "$store"
+  install_claude_wrapper "$CASE_DIR/wrapper-bin"
+  write_preset "$HOME_DIR" kit "$(jq -n --arg d "$CASE_DIR/wrapper-bin" --arg s "$store" \
+    '{path_prepend: [$d], claude_config_dir: $s}')"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit)
+  status=$?
+  expect_code 0 "$status" "a preset with a claude wrapper and a declared config directory should launch"$'\n'"$out"
+  assert_equals true "$(trusted_in "$store" "$WT_DIR")" "workspace trust was not registered in the preset's declared store"
+  assert_equals true "$(trusted_in "$store" "$PROJ_DIR")" "the project root was not trusted in the preset's declared store"
+  assert_equals no-store "$(trusted_in "$HOME_DIR/user-home" "$WT_DIR")" "the spawn's own store received the trust the worker never reads"
+
+  # The emitted launch, run in the worktree with the wrapper first on PATH:
+  # the wrapper is started with the declared directory and finds its cwd trusted.
+  seen=$(cd "$WT_DIR" && run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_contains "$seen" "wrapper:CLAUDE_CONFIG_DIR=$store" "the worker was not launched with the preset's config directory"
+  assert_contains "$seen" 'wrapper:trusted=true' "the worker's own store does not trust the directory it starts in"
+  pass "claude_config_dir: trust is registered in the declared store before launch, the worker is launched with that CLAUDE_CONFIG_DIR, and the spawn's own store is left untouched"
+}
+
+test_declared_config_dir_with_a_worker_account() {
+  local id out status seen
+  # A signed-in fake for the pin's sign-in check, which keeps PATH.
+  id=lp-pin-r1
+  make_case pin "$id"
+  printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN_DIR/claude"
+  chmod +x "$FAKEBIN_DIR/claude"
+  mkdir -p "$CASE_DIR/pinned" "$CASE_DIR/preset-store"
+  printf '%s\n' "$CASE_DIR/pinned" > "$HOME_DIR/config/claude-account"
+  write_preset "$HOME_DIR" kit "$(jq -n --arg s "$CASE_DIR/preset-store" '{claude_config_dir: $s}')"
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit); status=$?
+  refused_before_launch "$id" "a preset config directory beside a worker account pin" \
+    "declares claude_config_dir $CASE_DIR/preset-store, but this launch's Claude worker account ($CASE_DIR/pinned" "$out" "$status"
+
+  # The same pin with a preset that declares no directory keeps the pin's store.
+  id=lp-pin-a1
+  make_case pinkeep "$id"
+  printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN_DIR/claude"
+  chmod +x "$FAKEBIN_DIR/claude"
+  mkdir -p "$CASE_DIR/pinned"
+  printf '%s\n' "$CASE_DIR/pinned" > "$HOME_DIR/config/claude-account"
+  write_preset "$HOME_DIR" kit '{"args":["--kit-mark"]}'
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode no-mistakes --yolo off --harness claude --launch-preset kit)
+  status=$?
+  expect_code 0 "$status" "a pinned spawn with a preset that declares no config directory should launch"$'\n'"$out"
+  assert_equals true "$(trusted_in "$CASE_DIR/pinned" "$WT_DIR")" "a pinned preset launch did not register trust in the pinned root"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  assert_contains "$seen" "env:CLAUDE_CONFIG_DIR=$CASE_DIR/pinned" "a pinned preset launch lost the pinned root"
+  assert_contains "$seen" 'arg:--kit-mark' "a pinned preset launch lost the preset's arguments"
+  pass "claude_config_dir: a worker account pin and a declared config directory refuse together, and a pin with a preset that declares none keeps the pin's store"
 }
 
 # The agent command of one launch, with the per-run parts (the home root and
@@ -617,6 +730,9 @@ test_relaunch_refuses_a_broken_preset_before_stopping() {
 test_spawn_carries_the_preset
 test_permission_mode_and_default_model
 test_refusals_before_launch
+test_claude_wrapper_law
+test_declared_config_dir_gets_the_trust_and_the_launch
+test_declared_config_dir_with_a_worker_account
 test_no_flag_launch_is_unchanged
 test_project_default_applied
 test_explicit_preset_wins_over_default
