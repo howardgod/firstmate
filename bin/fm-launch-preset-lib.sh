@@ -29,6 +29,13 @@
 #   - The settings_command output is merged with jq's recursive `*`, the
 #     firstmate settings on the right, so a key both name keeps firstmate's
 #     value.
+#   - claude_config_dir is the Claude config directory the worker reads. It is
+#     not an environment entry: bin/fm-spawn.sh exports it before it registers
+#     workspace trust, so bin/fm-claude-trust.sh writes the store the worker
+#     will read, and forwards it onto the launch as it forwards its own.
+#   - A path_prepend directory holding an executable `claude` is a wrapper
+#     that can set its own CLAUDE_CONFIG_DIR, which firstmate cannot see, so
+#     such a preset must declare claude_config_dir.
 #   - Every check runs before any endpoint, worktree, or record exists, and
 #     bin/fm-control.sh runs the same checks before a relaunch stops the
 #     running agent.
@@ -76,7 +83,7 @@ fm_launch_preset_arg_flag() {
 # be used for this launch; otherwise prints one error line and returns 1.
 fm_launch_preset_check() {
   local config=$1 name=$2 harness=$3 kind=$4 raw=$5 backend=$6
-  local file problem arg flag env_name known
+  local file problem arg flag env_name known config_dir dir
   if [ "$kind" = secondmate ]; then
     echo "error: --launch-preset applies to ships and scouts; a secondmate launches on its own configured profile" >&2
     return 1
@@ -117,8 +124,8 @@ fm_launch_preset_check() {
     def ctl: explode | any(.[]; . < 32 or . == 127);
     def strings_ok: type == "array" and all(.[]; type == "string" and (ctl | not));
     if type != "object" then "must hold one JSON object"
-    elif (keys - ["args", "env", "path_prepend", "settings_command"] | length) > 0 then
-      "has unknown key(s): " + (keys - ["args", "env", "path_prepend", "settings_command"] | join(", "))
+    elif (keys - ["args", "env", "path_prepend", "settings_command", "claude_config_dir"] | length) > 0 then
+      "has unknown key(s): " + (keys - ["args", "env", "path_prepend", "settings_command", "claude_config_dir"] | join(", "))
     elif has("args") and (.args | strings_ok | not) then
       "args must be an array of strings without control characters"
     elif has("env") and ((.env | type) != "object" or (.env | to_entries
@@ -129,10 +136,25 @@ fm_launch_preset_check() {
       "path_prepend must be an array of absolute directories without a colon"
     elif has("settings_command") and ((.settings_command | strings_ok | not) or (.settings_command | length) == 0) then
       "settings_command must be a non-empty array of strings without control characters"
+    elif has("claude_config_dir") and ((.claude_config_dir | type) != "string"
+        or (.claude_config_dir | startswith("/") | not) or (.claude_config_dir | ctl)) then
+      "claude_config_dir must be an absolute directory path without control characters"
     else empty end' "$file" 2>/dev/null) || problem='is not valid JSON'
   if [ -n "$problem" ]; then
     echo "error: launch preset $file $problem" >&2
     return 1
+  fi
+  config_dir=$(jq -r '.claude_config_dir // empty' "$file")
+  if [ -n "$config_dir" ] && [ ! -d "$config_dir" ]; then
+    echo "error: launch preset $file claude_config_dir $config_dir is not an existing directory" >&2
+    return 1
+  fi
+  if [ -z "$config_dir" ]; then
+    while IFS= read -r dir; do
+      [ -f "$dir/claude" ] && [ -x "$dir/claude" ] || continue
+      echo "error: launch preset $file puts $dir/claude in front of the worker's claude but declares no claude_config_dir; that claude can read a Claude config directory other than the store where firstmate registers workspace trust, and the worker would stop on a trust dialog firstmate cannot answer; set claude_config_dir to the directory it uses" >&2
+      return 1
+    done < <(jq -r '.path_prepend // [] | .[]' "$file")
   fi
   while IFS= read -r arg; do
     flag=$(fm_launch_preset_arg_flag "$arg")
@@ -158,6 +180,23 @@ fm_launch_preset_check() {
     fi
   done < <(jq -r '.env // {} | keys[]' "$file")
   return 0
+}
+
+# fm_launch_preset_config_dir <config-dir> <name> <worker-account>
+# Prints the checked preset's claude_config_dir, or nothing when it declares
+# none. <worker-account> is this launch's fm_worker_account_select output: a
+# pinned or chosen account also names the config directory, so a preset that
+# declares one too prints one error line and returns 1 instead of picking.
+fm_launch_preset_config_dir() {
+  local config=$1 name=$2 account=$3 file dir
+  file=$(fm_launch_preset_file "$config" "$name")
+  dir=$(jq -r '.claude_config_dir // empty' "$file")
+  [ -n "$dir" ] || return 0
+  if [ -n "$account" ]; then
+    echo "error: launch preset $name declares claude_config_dir $dir, but this launch's Claude worker account (${account%%$'\t'*}, from config/claude-account or config/claude-accounts) also selects one; a launch reads one config directory, so use one or the other" >&2
+    return 1
+  fi
+  printf '%s\n' "$dir"
 }
 
 # fm_launch_preset_args <config-dir> <name> [<flag>...]

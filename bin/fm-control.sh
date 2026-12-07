@@ -1152,8 +1152,9 @@ resolve_relaunch_profile() {
   [ "$KIND" != secondmate ] || account_mate=$ID
   TARGET_ACCOUNT=$(fm_worker_account_relaunch_request "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$PRIOR_HARNESS" "$(fm_meta_get "$META" account)" "$NEW_ACCOUNT" "$account_mate") || return 1
-  fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
-    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT" >/dev/null || return 1
+  local target_account_selection
+  target_account_selection=$(fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT") || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" >/dev/null || return 1
   # Likewise the recorded launch preset, which the launch owner replays while
@@ -1163,6 +1164,8 @@ resolve_relaunch_profile() {
   if [ -n "$launch_preset" ] && [ "$TARGET_HARNESS" = claude ] && [ "$PRIOR_RECORDED_HARNESS" = claude ]; then
     fm_launch_preset_check "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$launch_preset" claude "$KIND" 0 "$BACKEND" || return 1
     fm_launch_preset_settings "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$launch_preset" '{}' >/dev/null || return 1
+    fm_launch_preset_config_dir "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$launch_preset" \
+      "$target_account_selection" >/dev/null || return 1
   else
     fm_launch_preset_relaunch_drop_check "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$(fm_meta_get "$META" project)" \
       "$KIND" "$(fm_meta_get "$META" mode)" "$launch_preset" "$TARGET_HARNESS" || return 1

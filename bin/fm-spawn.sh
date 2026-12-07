@@ -567,7 +567,9 @@
 #   Opt-in, Claude-only, and chosen per ship or scout spawn. The named preset
 #   adds claude arguments, environment, PATH directories, and settings to that
 #   one worker's launch; without the flag, and without a project default, every
-#   launch is unchanged. The preset is recorded as launch_preset= in the task
+#   launch is unchanged. A preset's claude_config_dir is exported before the
+#   workspace trust registration and forwarded as the worker's
+#   CLAUDE_CONFIG_DIR, so trust lands in the store the worker reads. The preset is recorded as launch_preset= in the task
 #   record and on the spawned line. A relaunch that stays on claude re-reads
 #   and replays it, a harness change drops it, and --relaunch refuses the flag
 #   itself.
@@ -3892,6 +3894,15 @@ if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
     unset CLAUDE_CONFIG_DIR
   fi
 fi
+# A launch preset's declared Claude config directory is exported the same way,
+# so the trust registration below and the launch's CLAUDE_CONFIG_DIR forwarding
+# both name the store the worker reads (bin/fm-launch-preset-lib.sh refuses it
+# beside a worker account, which names its own).
+LAUNCH_PRESET_CONFIG_DIR=
+if [ -n "$LAUNCH_PRESET" ]; then
+  LAUNCH_PRESET_CONFIG_DIR=$(fm_launch_preset_config_dir "$CONFIG" "$LAUNCH_PRESET" "$WORKER_ACCOUNT") || exit 1
+  [ -z "$LAUNCH_PRESET_CONFIG_DIR" ] || export CLAUDE_CONFIG_DIR=$LAUNCH_PRESET_CONFIG_DIR
+fi
 
 secondmate_registry_value() {
   secondmate_registry_field "$DATA/secondmates.md" "$1" "$2"
@@ -4326,27 +4337,33 @@ rovo_config_override_flag() {
 # directory that does not exist at launch would leave the channel created
 # later outside the grant. The grant never covers the whole state/ (watcher
 # internals live there) or anything wider.
-claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+# claude_task_channel_dirs prints those directories, one per line, creating
+# them; claude_add_dirs_flag renders them as flags.
+claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5
-  local state_real data_real root_real out='' d
-  local dirs=()
+  local state_real data_real root_real
   state_real=$(cd "$state_dir" && pwd -P) || return 1
   case "$kind" in
   secondmate)
     mkdir -p "$state_real/$id.inbox/handled" || return 1
-    dirs=("$state_real/$id.inbox")
+    printf '%s\n' "$state_real/$id.inbox"
     ;;
   *)
     data_real=$(cd "$data_dir" && pwd -P) || return 1
     root_real=$(cd "$code_root" && pwd -P) || return 1
     [ -d "$root_real/.agents/skills" ] || return 1
     mkdir -p "$state_real/operational-inbox" "$state_real/$id.inbox/handled" "$data_real/$id" || return 1
-    dirs=("$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills")
+    printf '%s\n' "$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills"
     ;;
   esac
-  for d in "${dirs[@]}"; do
+}
+
+claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+  local dirs out='' d
+  dirs=$(claude_task_channel_dirs "$@") || return 1
+  while IFS= read -r d; do
     out="$out--add-dir $(shell_quote "$d") "
-  done
+  done <<<"$dirs"
   printf '%s' "$out"
 }
 
@@ -6567,6 +6584,22 @@ claude*)
   if ! "$FM_ROOT/bin/fm-claude-trust.sh" "${spawn_trust_args[@]}" >/dev/null; then
     echo "error: could not pre-register Claude workspace trust for $WT; refusing to launch a claude worker that would wedge on the trust dialog; $(spawn_endpoint_hint)" >&2
     exit 1
+  fi
+  # A launch preset's declared store has never seen this home, so its
+  # --add-dir task-channel directories would each stop the worker on Claude's
+  # "Adding a new directory" dialog; register them there too. The spawn's own
+  # store is left as it was.
+  if [ -n "$LAUNCH_PRESET_CONFIG_DIR" ]; then
+    spawn_channel_dirs=$(claude_task_channel_dirs "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+      echo "error: could not resolve the task-channel directories for $ID's Claude trust registration; $(spawn_endpoint_hint)" >&2
+      exit 1
+    }
+    while IFS= read -r spawn_channel_dir; do
+      "$FM_ROOT/bin/fm-claude-trust.sh" --task-channel "$spawn_channel_dir" "$STATE" "$DATA" >/dev/null || {
+        echo "error: could not pre-register Claude trust for task-channel directory $spawn_channel_dir in $LAUNCH_PRESET_CONFIG_DIR; refusing to launch a claude worker that would wedge on the add-directory dialog; $(spawn_endpoint_hint)" >&2
+        exit 1
+      }
+    done <<<"$spawn_channel_dirs"
   fi
   ;;
 agy)

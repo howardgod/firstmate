@@ -1836,6 +1836,7 @@ The file holds one JSON object with these optional keys and no others.
 | `env` | object of name to string | Environment variables set to the literal values. |
 | `path_prepend` | array of absolute directories | Directories placed in front of the worker pane's own `PATH`. |
 | `settings_command` | array of strings | A command run at every launch whose standard output is one JSON object of Claude Code settings. |
+| `claude_config_dir` | absolute path of an existing directory | The Claude config directory the worker reads, set as its `CLAUDE_CONFIG_DIR`; firstmate also registers trust for the worker's local copy and for each task-channel directory it is granted with `--add-dir` in that directory's `.claude.json`. |
 
 ```json
 {
@@ -1852,6 +1853,10 @@ Its first word is an absolute path to an executable file or a bare command name 
 It runs again at every launch and relaunch, so a settings generator's current output always reaches the worker; for fixed settings, name a command that prints a file, such as `["cat", "/home/me/kit/settings.json"]`.
 Every string must be free of control characters, because the launch is one command line.
 
+Claude Code reads workspace trust only from the config directory it runs with, and firstmate registers trust before launch so the worker never stops on the trust dialog, which firstmate cannot answer.
+A `claude` executable in a `path_prepend` directory runs in place of the worker's `claude` and can switch to another config directory that firstmate cannot see, so such a preset must name that directory in `claude_config_dir`.
+The wrapper may then leave `CLAUDE_CONFIG_DIR` to the launch, or set the same value.
+
 ### Firstmate's launch wins
 
 A preset adds to the launch firstmate builds and never replaces part of it.
@@ -1862,7 +1867,7 @@ A preset adds to the launch firstmate builds and never replaces part of it.
 | `--model`, `--effort` in `args` | Kept as the preset's default. When the spawn passes its own `--model` or `--effort`, the preset's copy is left out. |
 | `--permission-mode`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` in `args` | Always left out: [`config/claude-permission-mode`](#claude-permission-mode-configclaude-permission-mode) owns the permission flag. |
 | `--settings`, `--append-system-prompt` in `args` | Refused: firstmate passes each and Claude Code keeps only one, so the preset's copy would be lost silently. Use `settings_command` and `--append-system-prompt-file`, which combine with firstmate's values. |
-| An `env` name firstmate sets or clears on a Claude launch | Refused: every `FM_*` and `GIT_CONFIG_*` name, `PATH` (use `path_prepend`), `CLAUDE_CONFIG_DIR`, and the credential, endpoint, and model-role variables that a [worker account pin](#worker-account-pin-configclaude-account-configpi-account) or the gateway sheds. |
+| An `env` name firstmate sets or clears on a Claude launch | Refused: every `FM_*` and `GIT_CONFIG_*` name, `PATH` (use `path_prepend`), `CLAUDE_CONFIG_DIR` (use `claude_config_dir`), and the credential, endpoint, and model-role variables that a [worker account pin](#worker-account-pin-configclaude-account-configpi-account) or the gateway sheds. |
 
 Each argument left out is named on the spawn's standard error.
 Preset arguments come before firstmate's own flags, so an option that takes an optional value, such as `--remote-control`, cannot swallow the launch prompt.
@@ -1876,6 +1881,8 @@ The spawn refuses, naming the reason, before any endpoint, local copy, or task r
 - the file is not a JSON object, has an unknown key, or holds a value of the wrong shape;
 - `args` or `env` carries one of the refused entries above;
 - `settings_command` cannot run, exits nonzero, or prints anything but one JSON object;
+- `claude_config_dir` is not an existing directory, or is declared for a launch whose [worker account](#worker-account-pin-configclaude-account-configpi-account) also selects one;
+- a `path_prepend` directory holds an executable `claude` and the preset declares no `claude_config_dir`;
 - the preset is used with another harness, a raw launch command, a secondmate, or `backend=t3code`.
 
 The spawn line and the task record carry the preset as `launch_preset=`.
