@@ -4546,6 +4546,43 @@ test_merge_landed_without_a_durable_record_still_wakes() {
   pass "a merge-landed row the watcher cannot record still wakes firstmate"
 }
 
+test_merge_landed_while_away_still_wakes() {
+  local dir state url
+  url=https://github.com/o/r/pull/1
+  dir=$(make_case merge-echo-away)
+  state="$dir/home/state"
+  merge_task_a "$dir" "$url"
+  clean_up_task_a "$dir"
+  : > "$state/.afk"
+  run_recovery_cycle "$dir"
+  assert_grep 'check: rearm-resurface' "$dir/watch.out" \
+    "merge-echo-away: a recovery under the away record was settled instead of handed to the daemon"
+  assert_grep 'merged-task-a-' "$state/.wake-queue" \
+    "merge-echo-away: the merge-landed row was consumed under the away record"
+  [ ! -e "$state/.wake-settled.log" ] || fail "merge-echo-away: a recovery under the away record was recorded as settled"
+  pass "a cleaned-up merge-landed row still wakes while the away record exists"
+}
+
+test_merge_landed_after_a_dead_watcher_still_wakes() {
+  local dir state url dead
+  url=https://github.com/o/r/pull/1
+  dir=$(make_case merge-echo-dead-watcher)
+  state="$dir/home/state"
+  merge_task_a "$dir" "$url"
+  clean_up_task_a "$dir"
+  bash -c 'exit 0' & dead=$!
+  wait "$dead"
+  mkdir -p "$state/.watch.lock"
+  printf '%s\n' "$dead" > "$state/.watch.lock/pid"
+  run_recovery_cycle "$dir"
+  assert_grep 'check: rearm-resurface' "$dir/watch.out" \
+    "merge-echo-dead-watcher: a watcher that took over a dead predecessor's lock settled the recovery"
+  assert_grep 'merged-task-a-' "$state/.wake-queue" \
+    "merge-echo-dead-watcher: the merge-landed row was consumed after a dead predecessor"
+  [ ! -e "$state/.wake-settled.log" ] || fail "merge-echo-dead-watcher: the recovery was recorded as settled"
+  pass "a cleaned-up merge-landed row still wakes when the watcher recovered a dead predecessor's lock"
+}
+
 test_merged_poll_stays_armed_when_cleanup_queue_fails() {
   local dir state url rc
   url=https://github.com/o/r/pull/1
@@ -5874,6 +5911,8 @@ test_merge_landed_after_cleanup_settles_without_a_wake
 test_merge_landed_for_a_recorded_task_still_wakes
 test_merge_landed_beside_another_row_still_wakes
 test_merge_landed_without_a_durable_record_still_wakes
+test_merge_landed_while_away_still_wakes
+test_merge_landed_after_a_dead_watcher_still_wakes
 test_self_merge_and_poll_publish_one_outcome
 test_merged_poll_row_carries_the_merge_authority
 test_merged_poll_row_names_no_authority_when_no_record_grants_one

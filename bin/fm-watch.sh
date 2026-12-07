@@ -3977,7 +3977,9 @@ startup_lock_failed() {
   exit 1
 }
 WATCHER_RECOVERY_PENDING=0
-if [ -n "${FM_LOCK_RECOVERED_PID:-}" ]; then
+# Kept apart because every later lock acquisition clears FM_LOCK_RECOVERED_PID.
+WATCHER_RECOVERED_LOCK_PID=${FM_LOCK_RECOVERED_PID:-}
+if [ -n "$WATCHER_RECOVERED_LOCK_PID" ]; then
   WATCHER_RECOVERY_PENDING=1
 fi
 if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" != 1 ] \
@@ -4104,7 +4106,7 @@ rerecord_device_shifted_pr_poll() {  # <id>
 settle_cleaned_merge_echoes() {
   local rows line rest seq kind key payload id url cutoff=0 generation now tab=$'\t'
   ! afk_present || return 1
-  [ -z "${FM_LOCK_RECOVERED_PID:-}" ] || return 1
+  [ -z "$WATCHER_RECOVERED_LOCK_PID" ] || return 1
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   rows=$(cat "$FM_WAKE_QUEUE" 2>/dev/null) || rows=
   fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 1
@@ -4122,6 +4124,7 @@ settle_cleaned_merge_echoes() {
     id=${rest%% *}
     rest=${rest#"$id"}; rest=${rest# }
     url=${rest%% *}
+    case "${rest#"$url"}" in ''|' away'|' external'|' yolo'|' away-grant') ;; *) return 1 ;; esac
     [ -n "$url" ] && [ "$key" = "merged-$id-$url" ] || return 1
     fm_pr_task_id_valid "$id" || return 1
     [ ! -e "$STATE/$id.meta" ] && [ ! -L "$STATE/$id.meta" ] || return 1
