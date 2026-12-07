@@ -36,6 +36,11 @@
 #   - A path_prepend directory holding an executable `claude` is a wrapper
 #     that can set its own CLAUDE_CONFIG_DIR, which firstmate cannot see, so
 #     such a preset must declare claude_config_dir.
+#   - verdict_dir is the per-task folder a ship's verdict check reads
+#     (fm_launch_preset_verdict_dir resolves it). Declaring it makes
+#     --require-verdict mandatory for a fresh ship on the preset; bin/fm-spawn.sh
+#     enforces that, not fm_launch_preset_check, so a relaunch of a task spawned
+#     before the key was added still runs on its recorded folder.
 #   - Every check runs before any endpoint, worktree, or record exists, and
 #     bin/fm-control.sh runs the same checks before a relaunch stops the
 #     running agent.
@@ -78,28 +83,11 @@ fm_launch_preset_arg_flag() {
   esac
 }
 
-# fm_launch_preset_check <config-dir> <name> <harness> <kind> <raw-launch 0|1> <backend>
-# Every refusal except the settings_command run. Returns 0 when the preset may
-# be used for this launch; otherwise prints one error line and returns 1.
-fm_launch_preset_check() {
-  local config=$1 name=$2 harness=$3 kind=$4 raw=$5 backend=$6
-  local file problem arg flag env_name known config_dir dir
-  if [ "$kind" = secondmate ]; then
-    echo "error: --launch-preset applies to ships and scouts; a secondmate launches on its own configured profile" >&2
-    return 1
-  fi
-  if [ "$raw" = 1 ]; then
-    echo "error: --launch-preset cannot be applied to a raw launch command, which runs verbatim; pass --harness claude" >&2
-    return 1
-  fi
-  if [ "$harness" != claude ]; then
-    echo "error: --launch-preset $name applies to the claude harness only (got $harness); a preset adds Claude Code arguments, environment, and settings" >&2
-    return 1
-  fi
-  if [ "$backend" = t3code ]; then
-    echo "error: --launch-preset cannot be applied on backend=t3code because T3 starts the agent itself; choose another backend" >&2
-    return 1
-  fi
+# fm_launch_preset_readable <config-dir> <name>
+# Returns 0 when <name> is a valid preset name whose file is readable and jq is
+# installed to read it; otherwise prints one error line and returns 1.
+fm_launch_preset_readable() {
+  local config=$1 name=$2 file known arg
   case "$name" in
   '' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*)
     echo "error: --launch-preset name '$name' must start with a letter or digit and hold only letters, digits, '.', '_' and '-'" >&2
@@ -120,12 +108,73 @@ fm_launch_preset_check() {
     echo "error: --launch-preset needs jq to read $file" >&2
     return 1
   }
+}
+
+# fm_launch_preset_verdict_dir <config-dir> <name> <task-id>
+# Prints the absolute verdict folder the readable preset <name> declares for
+# <task-id>: its verdict_dir template with a leading `~/` read as $HOME/ and
+# every `{task}` replaced by <task-id>, with nothing evaluated as shell text.
+# Prints nothing when the preset declares no verdict_dir. A verdict_dir that is
+# not a string starting with `/` or `~/`, holding `{task}`, and free of control
+# characters and `..` segments prints one error line and returns 1.
+fm_launch_preset_verdict_dir() {
+  local config=$1 name=$2 id=$3 file template
+  file=$(fm_launch_preset_file "$config" "$name")
+  template=$(jq -r 'if has("verdict_dir") then
+      if (.verdict_dir | type) == "string" and (.verdict_dir | explode | any(.[]; . < 32 or . == 127) | not)
+      then .verdict_dir else "\u0001" end
+    else empty end' "$file" 2>/dev/null) || {
+    echo "error: launch preset $file is not valid JSON" >&2
+    return 1
+  }
+  [ -n "$template" ] || return 0
+  case "$template" in
+  /*'{task}'* | \~/*'{task}'*) ;;
+  *)
+    echo "error: launch preset $file verdict_dir must be a string that starts with '/' or '~/' and holds {task}, such as \"~/evidence/{task}/verdicts\"" >&2
+    return 1
+    ;;
+  esac
+  case "/$template/" in
+  */../* | */./*)
+    echo "error: launch preset $file verdict_dir must not hold a '.' or '..' path segment" >&2
+    return 1
+    ;;
+  esac
+  case "$template" in \~/*) template="$HOME/${template#\~/}" ;; esac
+  printf '%s\n' "${template//\{task\}/$id}"
+}
+
+# fm_launch_preset_check <config-dir> <name> <harness> <kind> <raw-launch 0|1> <backend>
+# Every refusal except the settings_command run. Returns 0 when the preset may
+# be used for this launch; otherwise prints one error line and returns 1.
+fm_launch_preset_check() {
+  local config=$1 name=$2 harness=$3 kind=$4 raw=$5 backend=$6
+  local file problem arg flag env_name config_dir dir
+  if [ "$kind" = secondmate ]; then
+    echo "error: --launch-preset applies to ships and scouts; a secondmate launches on its own configured profile" >&2
+    return 1
+  fi
+  if [ "$raw" = 1 ]; then
+    echo "error: --launch-preset cannot be applied to a raw launch command, which runs verbatim; pass --harness claude" >&2
+    return 1
+  fi
+  if [ "$harness" != claude ]; then
+    echo "error: --launch-preset $name applies to the claude harness only (got $harness); a preset adds Claude Code arguments, environment, and settings" >&2
+    return 1
+  fi
+  if [ "$backend" = t3code ]; then
+    echo "error: --launch-preset cannot be applied on backend=t3code because T3 starts the agent itself; choose another backend" >&2
+    return 1
+  fi
+  fm_launch_preset_readable "$config" "$name" || return 1
+  file=$(fm_launch_preset_file "$config" "$name")
   problem=$(jq -r '
     def ctl: explode | any(.[]; . < 32 or . == 127);
     def strings_ok: type == "array" and all(.[]; type == "string" and (ctl | not));
     if type != "object" then "must hold one JSON object"
-    elif (keys - ["args", "env", "path_prepend", "settings_command", "claude_config_dir"] | length) > 0 then
-      "has unknown key(s): " + (keys - ["args", "env", "path_prepend", "settings_command", "claude_config_dir"] | join(", "))
+    elif (keys - ["args", "env", "path_prepend", "settings_command", "claude_config_dir", "verdict_dir"] | length) > 0 then
+      "has unknown key(s): " + (keys - ["args", "env", "path_prepend", "settings_command", "claude_config_dir", "verdict_dir"] | join(", "))
     elif has("args") and (.args | strings_ok | not) then
       "args must be an array of strings without control characters"
     elif has("env") and ((.env | type) != "object" or (.env | to_entries
@@ -144,6 +193,7 @@ fm_launch_preset_check() {
     echo "error: launch preset $file $problem" >&2
     return 1
   fi
+  fm_launch_preset_verdict_dir "$config" "$name" check >/dev/null || return 1
   config_dir=$(jq -r '.claude_config_dir // empty' "$file")
   if [ -n "$config_dir" ] && [ ! -d "$config_dir" ]; then
     echo "error: launch preset $file claude_config_dir $config_dir is not an existing directory" >&2

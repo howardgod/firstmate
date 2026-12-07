@@ -14,7 +14,7 @@
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other
 # sections when the task genuinely deviates (e.g. working an existing external
 # PR instead of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--require-verdict] [--herdr-lab]
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--require-verdict [--launch-preset <name>]] [--herdr-lab]
 #        fm-brief.sh <task-id> <repo-name> --scout [--base-branch <branch>] [--herdr-lab]
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #   --scout writes the scout contract instead: the deliverable is a report at
@@ -98,14 +98,19 @@
 # authority and records it in the task record, and bin/fm-promote.sh honors it
 # the same way. Ship-only: a scout publishes nothing and a charter is not a
 # delivery contract.
-# --require-verdict scaffolds a ship whose PR firstmate registers as ready only
+# --require-verdict scaffolds a ship whose ready report firstmate accepts only
 # after the home's configured verdict check passes for it (bin/fm-pr-check.sh
-# owns the gate). It appends an "# Independent verdict" section carrying the
-# fixed line "Verdict requirement: required", which bin/fm-spawn.sh requires to
-# agree with its own --require-verdict, and tells the worker where a passing
-# verdict for the PR's current patch must exist. Ship-only, and refused on
-# local-only, which opens no PR, and with --forge external, whose review never
-# passes through PR registration.
+# owns the gate for a PR, bin/fm-verdict-check.sh for a local-only branch). It
+# appends an "# Independent verdict" section carrying the fixed lines
+# "Verdict requirement: required" and "Verdict folder: <dir>", which
+# bin/fm-spawn.sh requires to agree with its own --require-verdict and the
+# folder it records, and tells the worker where a passing verdict for its
+# current patch must exist. The folder is <data>/<task-id>/verdicts unless
+# --launch-preset <name> names a launch preset that declares verdict_dir
+# (docs/configuration.md "Launch presets"); pass the preset the ship will launch
+# with, because the spawn refuses a brief whose folder differs from it.
+# Ship-only, and refused with --forge external, whose review never passes
+# through the registration that runs the check.
 # --project <dir> is the task's project directory, used to detect when a ship
 # brief would publish to firstmate's own repository: for such a task this
 # scaffold refuses a publishing mode that the home's role or recorded consent
@@ -186,6 +191,8 @@ esac
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
+# shellcheck source=bin/fm-launch-preset-lib.sh
+. "$SCRIPT_DIR/fm-launch-preset-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - when deliberately waiting for work or an external condition expected to clear on its own, including your own validation round.
@@ -244,6 +251,8 @@ UPSTREAM_CONSENT_SET=0
 PROJECT_DIR=
 PROJECT_DIR_SET=0
 REQUIRE_VERDICT=0
+LAUNCH_PRESET=
+LAUNCH_PRESET_SET=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -260,6 +269,7 @@ for a in "$@"; do
       pr) PR_TEXT=$a; PR_TEXT_SET=1 ;;
       upstream-consent) UPSTREAM_CONSENT=$a; UPSTREAM_CONSENT_SET=1 ;;
       project) PROJECT_DIR=$a; PROJECT_DIR_SET=1 ;;
+      launch-preset) LAUNCH_PRESET=$a; LAUNCH_PRESET_SET=1 ;;
       *) echo "error: internal parser state for --$want_value" >&2; exit 1 ;;
     esac
     want_value=
@@ -287,6 +297,8 @@ for a in "$@"; do
     --upstream-consent=*) UPSTREAM_CONSENT=${a#--upstream-consent=}; UPSTREAM_CONSENT_SET=1 ;;
     --project) want_value="project" ;;
     --project=*) PROJECT_DIR=${a#--project=}; PROJECT_DIR_SET=1 ;;
+    --launch-preset) want_value="launch-preset" ;;
+    --launch-preset=*) LAUNCH_PRESET=${a#--launch-preset=}; LAUNCH_PRESET_SET=1 ;;
     # yolo never reaches the worker: it is firstmate's merge authority, not a
     # brief input. Refuse it loudly so it is never silently dropped here and then
     # believed to have been recorded.
@@ -373,12 +385,12 @@ if [ "$KIND" != ship ]; then
     echo "error: --project applies only to ship briefs" >&2
     exit 1
   }
-  [ "$REQUIRE_VERDICT" -eq 0 ] || {
-    echo "error: --require-verdict applies only to ship briefs; a scout and a secondmate open no PR of their own" >&2
+  [ "$REQUIRE_VERDICT" -eq 0 ] && [ "$LAUNCH_PRESET_SET" -eq 0 ] || {
+    echo "error: --require-verdict and --launch-preset apply only to ship briefs; a scout and a secondmate report no ready work of their own" >&2
     exit 1
   }
-elif [ "$REQUIRE_VERDICT" -eq 1 ] && [ "$MODE" = local-only ]; then
-  echo "error: --require-verdict needs a PR to check, and local-only opens none; drop it or choose a PR delivery mode" >&2
+elif [ "$LAUNCH_PRESET_SET" -eq 1 ] && [ "$REQUIRE_VERDICT" -eq 0 ]; then
+  echo "error: --launch-preset names the preset whose verdict folder a --require-verdict brief records; pass --require-verdict too" >&2
   exit 1
 elif [ "$REQUIRE_VERDICT" -eq 1 ] && [ "$FORGE" = external ]; then
   echo "error: --require-verdict is refused with --forge external, whose review never passes through the PR registration that runs the verdict check" >&2
@@ -798,13 +810,28 @@ RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exi
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT") || exit 1
 VERDICT_SECTION=
 if [ "$REQUIRE_VERDICT" -eq 1 ]; then
+  VERDICT_DIR="$DATA/$ID/verdicts"
+  if [ "$LAUNCH_PRESET_SET" -eq 1 ]; then
+    fm_launch_preset_readable "$CONFIG" "$LAUNCH_PRESET" || exit 1
+    PRESET_VERDICT_DIR=$(fm_launch_preset_verdict_dir "$CONFIG" "$LAUNCH_PRESET" "$ID") || exit 1
+    [ -z "$PRESET_VERDICT_DIR" ] || VERDICT_DIR=$PRESET_VERDICT_DIR
+  fi
+  if [ "$MODE" = local-only ]; then
+    VERDICT_SUBJECT="your ready branch"
+    VERDICT_WHERE="\`$VERDICT_DIR/no-pr/\`, the folder for a verdict made with no PR"
+  else
+    VERDICT_SUBJECT="your PR"
+    VERDICT_WHERE="\`$VERDICT_DIR/<pr-number>/\`, where <pr-number> is the number in your PR URL"
+  fi
   VERDICT_SECTION="
 
 # Independent verdict
 Verdict requirement: required
-Firstmate accepts your PR as ready only once a passing verdict for the PR's current patch exists under \`$DATA/$ID/verdicts/<pr-number>/\`, where <pr-number> is the number in your PR URL.
-When firstmate registers your ready report it runs this home's verdict check on that PR; until the check passes, your task reads blocked with the check's reason and is not reported ready.
-Any change to the PR's patch after its verdict needs a new passing verdict before you report done again."
+Verdict folder: $VERDICT_DIR
+Save every verdict for this task in that exact folder; firstmate's check reads nowhere else.
+Firstmate accepts $VERDICT_SUBJECT as ready only once a passing verdict for its current patch exists under $VERDICT_WHERE.
+When firstmate registers your ready report it runs this home's verdict check on it; until the check passes, your task reads blocked with the check's reason and is not reported ready.
+Any change to the patch after its verdict needs a new passing verdict before you report done again."
 fi
 
 cat > "$BRIEF" <<EOF

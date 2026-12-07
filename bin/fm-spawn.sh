@@ -60,15 +60,20 @@
 #   base_branch= in state/<id>.meta, which a relaunch reuses and later review and
 #   cleanup read; it is refused on secondmates and relaunches, and without it
 #   nothing changes.
-#   --require-verdict opts a ship whose mode opens a PR into the verdict gate:
-#   its ready report is registered only after this home's config/verdict-check
-#   command passes for the PR (bin/fm-pr-check.sh owns the gate). A fresh spawn
-#   refuses it when that config is missing or blank, and refuses a brief that
-#   disagrees with the flag in either direction about the fixed
-#   "Verdict requirement: required" line bin/fm-brief.sh --require-verdict writes.
-#   It is recorded as require_verdict=1 in state/<id>.meta, which a relaunch
-#   reuses; it is refused on scouts, secondmates, local-only, a forge=external
-#   project (its review never passes through PR registration), and relaunches.
+#   --require-verdict opts a ship into the verdict gate: its ready report is
+#   accepted only after this home's config/verdict-check command passes for it
+#   (bin/fm-pr-check.sh owns the gate for a PR, bin/fm-verdict-check.sh for a
+#   local-only branch). A fresh spawn refuses it when that config is missing or
+#   blank, and refuses a brief that disagrees with the flag in either direction
+#   about the fixed "Verdict requirement: required" line, or names a
+#   "Verdict folder:" other than the one this spawn records, both written by
+#   bin/fm-brief.sh --require-verdict. The folder is the launch preset's
+#   verdict_dir for this task when the preset declares one, else
+#   <data>/<id>/verdicts; a fresh ship whose preset declares verdict_dir is
+#   refused without --require-verdict. It is recorded as require_verdict=1 and
+#   verdict_dir=<folder> in state/<id>.meta, which a relaunch reuses unchanged;
+#   it is refused on scouts, secondmates, a forge=external project (its review
+#   never passes through that registration), and relaunches.
 #   Ship/scout launches always put fm-dod-lib.sh's current worker role scope
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
@@ -1096,6 +1101,7 @@ BASE_BRANCH_SET=0
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
 REQUIRE_VERDICT=0
+VERDICT_DIR=
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
@@ -1492,10 +1498,6 @@ else
       UPSTREAM_CONSENT=$(fm_role_scope_norm "$UPSTREAM_CONSENT")
     fi
     if [ "$REQUIRE_VERDICT" -eq 1 ]; then
-      [ "$MODE" != local-only ] || {
-        echo "error: --require-verdict needs a PR to check, and local-only opens none; drop it or choose a PR delivery mode" >&2
-        exit 1
-      }
       VERDICT_CHECK_WORDS=()
       [ ! -f "$CONFIG/verdict-check" ] || read -r -a VERDICT_CHECK_WORDS < "$CONFIG/verdict-check" || true
       [ "${#VERDICT_CHECK_WORDS[@]}" -gt 0 ] || {
@@ -2813,6 +2815,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)
   [ "$(fm_meta_get "$RELAUNCH_META" require_verdict)" != 1 ] || REQUIRE_VERDICT=1
+  VERDICT_DIR=$(fm_meta_get "$RELAUNCH_META" verdict_dir)
   if [ "$KIND" = ship ]; then
     BRANCH=$(fm_meta_get "$RELAUNCH_META" branch)
     [ -n "$BRANCH" ] || BRANCH="fm/$ID"
@@ -3823,6 +3826,20 @@ if [ -n "$LAUNCH_PRESET" ]; then
   CLAUDE_PRESET_SETTINGS=$(fm_launch_preset_settings "$CONFIG" "$LAUNCH_PRESET" "$CLAUDE_WORKER_SETTINGS") || exit 1
   [ -z "$CLAUDE_PRESET_SETTINGS" ] || CLAUDE_WORKER_SETTINGS=$CLAUDE_PRESET_SETTINGS
 fi
+# Verdict folder (header above): a fresh ship takes its preset's verdict_dir,
+# which also makes the requirement mandatory, or the home default; a relaunch
+# kept the recorded folder above and never re-reads the preset.
+PRESET_VERDICT_DIR=
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
+  if [ -n "$LAUNCH_PRESET" ]; then
+    PRESET_VERDICT_DIR=$(fm_launch_preset_verdict_dir "$CONFIG" "$LAUNCH_PRESET" "$ID") || exit 1
+  fi
+  if [ -n "$PRESET_VERDICT_DIR" ] && [ "$REQUIRE_VERDICT" -eq 0 ]; then
+    echo "error: launch preset $LAUNCH_PRESET declares verdict_dir, so every ship launched with it requires a verdict saved in $PRESET_VERDICT_DIR; re-scaffold the brief with bin/fm-brief.sh --require-verdict --launch-preset $LAUNCH_PRESET and spawn with --require-verdict" >&2
+    exit 1
+  fi
+  [ "$REQUIRE_VERDICT" -eq 0 ] || VERDICT_DIR=${PRESET_VERDICT_DIR:-$DATA/$ID/verdicts}
+fi
 CLAUDE_SETTINGS=
 CLAUDE_GATEWAY_ENV=
 if [ -n "$GATEWAY" ]; then
@@ -4707,6 +4724,13 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       echo "error: verdict requirement mismatch for $ID: the brief $([ "$BRIEF_VERDICT" = 1 ] && echo records || echo lacks) 'Verdict requirement: required' but this spawn $([ "$REQUIRE_VERDICT" = 1 ] && echo passed || echo omitted) --require-verdict; correct the flag or re-scaffold the brief with bin/fm-brief.sh --require-verdict to match" >&2
       exit 1
     fi
+    # The worker saves its verdicts where the brief says; the gate reads the
+    # recorded folder, so the two must be the same path.
+    BRIEF_VERDICT_DIR=$(sed -n 's/^Verdict folder: //p' "$BRIEF" | head -n 1)
+    if [ "$REQUIRE_VERDICT" = 1 ] && [ "$BRIEF_VERDICT_DIR" != "$VERDICT_DIR" ]; then
+      echo "error: verdict folder mismatch for $ID: the brief names ${BRIEF_VERDICT_DIR:-no Verdict folder} but this spawn's verdict check reads $VERDICT_DIR ($([ -n "$PRESET_VERDICT_DIR" ] && echo "launch preset $LAUNCH_PRESET's verdict_dir" || echo "this home's default")); re-scaffold the brief with bin/fm-brief.sh --require-verdict$([ -z "$PRESET_VERDICT_DIR" ] || echo " --launch-preset $LAUNCH_PRESET")" >&2
+      exit 1
+    fi
   fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
@@ -4845,6 +4869,10 @@ if [ "$KIND" = ship ]; then
   if [ "$STANDING_FORGE" = external ]; then
     if [ "$YOLO" = on ]; then
       echo "error: --yolo on is refused for $ID: $PROJ_NAME is registered forge=external, where firstmate can neither observe nor perform the review tool's approval or merge; spawn with --yolo off" >&2
+      exit 1
+    fi
+    if [ -n "$PRESET_VERDICT_DIR" ]; then
+      echo "error: launch preset $LAUNCH_PRESET is refused for $ID: it declares verdict_dir, so its ships require a verdict, but $PROJ_NAME is registered forge=external, whose review is recorded by bin/fm-review-check.sh, never through the registration that runs the verdict check; launch with another preset" >&2
       exit 1
     fi
     if [ "$REQUIRE_VERDICT" = 1 ]; then
@@ -7687,7 +7715,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict forge backup_remote backup_prefix model effort gateway gateway_provider launch_preset opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential no_launch_preset", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict verdict_dir forge backup_remote backup_prefix model effort gateway gateway_provider launch_preset opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential no_launch_preset", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7712,8 +7740,11 @@ preserve_relaunch_meta() {
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
-  # Read by bin/fm-pr-check.sh's verdict gate and bin/fm-crew-state.sh.
+  # Read by the verdict gates (bin/fm-pr-check.sh, bin/fm-verdict-check.sh)
+  # and bin/fm-crew-state.sh; a task recorded before verdict_dir existed has
+  # none, and its gate reads <data>/<id>/verdicts.
   [ "$REQUIRE_VERDICT" = 0 ] || echo "require_verdict=1"
+  [ "$REQUIRE_VERDICT" = 0 ] || [ -z "$VERDICT_DIR" ] || echo "verdict_dir=$VERDICT_DIR"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"

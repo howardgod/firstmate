@@ -308,7 +308,74 @@ SH
   pass 'two approved tasks with the same tree cannot roll back a successful landing'
 }
 
+# A local-only task spawned with --require-verdict: its accepted ready head
+# reads pending until bin/fm-verdict-check.sh passes for it, the configured
+# check receives the no-PR argument shape, a refusal keeps the check's reason,
+# and landing needs a pass for that exact head.
+test_verdict_required_landing() {
+  local out rc reason
+  make_case verdict
+  printf 'require_verdict=1\nverdict_dir=%s\n' "$CASE/evidence/local-task/verdicts" >> "$META"
+  cat > "$CASE/verdict-check" <<SH
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$CASE/verdict.log"
+code=\$(cat "$CASE/verdict-exit")
+[ "\$code" = 0 ] || echo 'no verdict for current patch' >&2
+exit "\$code"
+SH
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  verdict_check() {
+    FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task
+  }
+
+  out=$(verdict_check 2>&1) && fail "a verdict check ran before the done report was accepted: $out"
+  case "$out" in *'has no accepted ready head yet'*) ;; *) fail "the early check did not say the head is not yet accepted: $out" ;; esac
+  record_done || fail 'done head was not accepted'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) || fail 'an unchecked ready head did not read pending'
+  [ "$reason" = 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh local-task' ] \
+    || fail "the pending reason did not name the command to run: $reason"
+  assert_refused
+  out=$(land 2>&1) || true
+  case "$out" in *"requires a verdict, and no verdict check has passed for its ready head $X"*) ;; *) fail "the landing refusal did not name the missing verdict: $out" ;; esac
+
+  printf '3\n' > "$CASE/verdict-exit"
+  rc=0
+  out=$(verdict_check 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a failing verdict check passed: $out"
+  [ "$out" = "error: verdict check refused fm/local-task@$X: no verdict for current patch" ] \
+    || fail "the refusal did not lead with the check's reason: $out"
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) || fail 'a refused ready head did not read pending'
+  [ "$reason" = "verdict check refused fm/local-task@$X: no verdict for current patch" ] \
+    || fail "the pending reading did not carry the refusal: $reason"
+  assert_refused
+
+  printf '0\n' > "$CASE/verdict-exit"
+  out=$(verdict_check 2>&1) || fail "a passing verdict check refused: $out"
+  [ "$(tail -1 "$CASE/verdict.log")" = "$WT no-pr $CASE/evidence/local-task/verdicts $BASE $X" ] \
+    || fail "the check was not called with the worktree, no-pr, the recorded folder, the base and the head: $(tail -1 "$CASE/verdict.log")"
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a passed ready head still read pending'
+  land >/dev/null || fail 'a verdict-passed head did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'landing did not use the verdict-passed head'
+  pass 'a verdict-required local-only head reads pending until the check passes, keeps a refusal reason, and lands only after a pass'
+}
+
+# A local-only task without the requirement is never checked: the command
+# refuses, and its landing is unchanged.
+test_unflagged_task_has_no_verdict_gate() {
+  local out
+  make_case verdict-unflagged
+  record_done || fail 'done head was not accepted'
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task 2>&1) \
+    && fail "an unflagged task ran a verdict check: $out"
+  case "$out" in *'was not spawned with --require-verdict'*) ;; *) fail "the refusal did not say why: $out" ;; esac
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'an unflagged ready head read pending'
+  land >/dev/null || fail 'an unflagged task did not land'
+  pass 'a local-only task without the requirement has no verdict gate'
+}
+
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
-  test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks
+  test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
+  test_verdict_required_landing test_unflagged_task_has_no_verdict_gate

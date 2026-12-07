@@ -1105,23 +1105,52 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 
 # 0 when a ship spawned with --require-verdict (require_verdict=1 in <meta>)
 # has a ready report its verdict gate has not yet passed, with a one-line
-# reason on stdout: the reason bin/fm-pr-check.sh recorded in
-# <state>/<id>.verdict-refused when its last check refused, or, when no pr= is
-# recorded yet, that the report has not been through registration. 1 for every
-# other task, and for a flagged task whose registration passed. Readers that
-# report a ready outcome (bin/fm-crew-state.sh, bin/fm-inactive-reconcile.sh)
-# call this so a flagged report is never read as ready before the gate passes.
+# reason on stdout: the reason the last refused check recorded in
+# <state>/<id>.verdict-refused (bin/fm-verdict-lib.sh), or that the report has
+# not been through the check - for a PR task while no pr= is recorded
+# (bin/fm-pr-check.sh), for a local-only task while <state>/<id>.verdict-passed
+# does not name its local_done_head (bin/fm-verdict-check.sh). 1 for every
+# other task, and for a flagged task whose check passed. Readers that report a
+# ready outcome (bin/fm-crew-state.sh, bin/fm-inactive-reconcile.sh) call this
+# so a flagged report is never read as ready before the gate passes.
 fm_dod_verdict_pending() {  # <meta> <state> <id>
-  local meta=$1 refused="$2/$3.verdict-refused"
+  local meta=$1 refused="$2/$3.verdict-refused" head
   [ "$(fm_dod_meta_value "$meta" kind)" != scout ] || return 1
   [ "$(fm_dod_meta_value "$meta" require_verdict)" = 1 ] || return 1
+  if [ "$(fm_dod_meta_value "$meta" mode)" = local-only ]; then
+    if head=$(fm_dod_local_done_head "$meta") \
+      && [ "$(cat "$2/$3.verdict-passed" 2>/dev/null)" = "$head" ]; then
+      return 1
+    fi
+  elif [ ! -f "$refused" ]; then
+    [ -z "$(fm_dod_meta_value "$meta" pr)" ] || return 1
+    printf '%s\n' "ready report not yet through the verdict check; register it with bin/fm-pr-check.sh"
+    return 0
+  fi
   if [ -f "$refused" ]; then
     printf 'verdict check refused %s: %s\n' "$(fm_dod_meta_value "$refused" url)" "$(fm_dod_meta_value "$refused" reason)"
     return 0
   fi
-  [ -z "$(fm_dod_meta_value "$meta" pr)" ] || return 1
-  printf '%s\n' "ready report not yet through the verdict check; register it with bin/fm-pr-check.sh"
+  printf 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh %s\n' "$3"
   return 0
+}
+
+# The branch a local-only task lands on in checkout <proj>: origin/HEAD's
+# branch, else main, else master. 1 when none resolves.
+fm_dod_local_default_branch() {  # <proj>
+  local ref branch
+  ref=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  if [ -n "$ref" ]; then
+    echo "${ref#origin/}"
+    return 0
+  fi
+  for branch in main master; do
+    if git -C "$1" show-ref --verify --quiet "refs/heads/$branch"; then
+      echo "$branch"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # 0 when <line> is not a ship done: to gate, when the task's meta records

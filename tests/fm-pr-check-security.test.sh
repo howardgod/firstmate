@@ -790,7 +790,8 @@ SH
 
 # A task spawned with --require-verdict is registered only when the configured
 # check exits 0, called with the task worktree, the PR number, and the task's
-# verdicts directory; a failing check refuses with the check's own reason.
+# verdict folder - its recorded verdict_dir=, or the home default for a task
+# recorded without one; a failing check refuses with the check's own reason.
 test_verdict_gate_registers_only_a_passing_check() {
   local dir url=https://github.com/o/r/pull/9
   dir=$(make_case verdict-pass)
@@ -801,6 +802,14 @@ test_verdict_gate_registers_only_a_passing_check() {
     || fail "the verdict check was not called with the worktree, PR number and verdicts dir: $(cat "$dir/verdict.log")"
   grep -qxF "pr=$url" "$dir/home/state/task-a.meta" || fail "a passing verdict check did not record pr="
   fm_pr_poll_artifacts_valid "$dir/home/state" task-a "$POLL" || fail "a passing verdict check did not arm the merge poll"
+
+  dir=$(make_case verdict-recorded-dir)
+  write_verdict_case "$dir" 1 0
+  printf 'verdict_dir=%s\n' "$dir/evidence/task-a/verdicts" >> "$dir/home/state/task-a.meta"
+  run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+    || fail "a passing verdict check on a recorded folder refused registration: $(cat "$dir/stderr")"
+  [ "$(cat "$dir/verdict.log")" = "$dir/wt 9 $dir/evidence/task-a/verdicts" ] \
+    || fail "the verdict check was not given the task's recorded verdict folder: $(cat "$dir/verdict.log")"
 
   dir=$(make_case verdict-fail)
   write_verdict_case "$dir" 1 3

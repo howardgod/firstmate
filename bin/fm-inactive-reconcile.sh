@@ -555,7 +555,8 @@ report_child_ledger_locked() { # <id> <meta>
     return 0
   fi
   # A --require-verdict child's done is owed upward only once its verdict gate
-  # passes; bin/fm-pr-check.sh publishes the ready line itself at that point.
+  # passes; bin/fm-pr-check.sh publishes a PR's ready line itself at that
+  # point, and a local-only child's done is published by a later pass here.
   if [ "$state" = "done" ] && fm_dod_verdict_pending "$meta" "$STATE" "$id" >/dev/null; then
     return 0
   fi
