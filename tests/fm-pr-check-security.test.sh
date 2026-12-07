@@ -4429,6 +4429,123 @@ test_self_merged_lane_is_still_cleaned_up_by_the_poll() {
   pass "a lane merged through bin/fm-pr-merge.sh is still cleaned up when its poll sees the merge"
 }
 
+# Merge task-a through the real merge entrypoint, which queues its
+# `check: merge landed:` row the way a merge firstmate performs itself does.
+merge_task_a() {  # <dir> <url>
+  local dir=$1 url=$2
+  write_task_meta "$dir" task-a
+  run_check_entry "$dir" task-a "$url" >/dev/null 2>"$dir/seed.err" \
+    || fail "could not arm the merge poll: $(cat "$dir/seed.err")"
+  run_merge_entry "$dir" task-a "$url" >"$dir/merge.out" 2>"$dir/merge.err" \
+    || fail "merge entrypoint failed: $(cat "$dir/merge.err")"
+  grep -F "check: merge landed: task-a $url" "$dir/home/state/.wake-queue" >/dev/null \
+    || fail "the merge did not queue its merge-landed row"
+}
+
+# Clean task-a up with the real bin/fm-teardown.sh. Its record takes the shape
+# test_teardown_removes_poll_artifacts uses (no local copy, local-only) so the
+# cleanup can run in a fixture.
+clean_up_task_a() {  # <dir>
+  local dir=$1
+  fm_write_meta "$dir/home/state/task-a.meta" \
+    'window=firstmate:fm-task-a' \
+    'endpoint_task_id=task-a' \
+    "worktree=$dir/missing-worktree" \
+    "project=$dir/project" \
+    'kind=ship' \
+    'mode=local-only'
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
+  chmod +x "$dir/fakebin/tmux"
+  touch "$dir/home/state/.last-watcher-beat"
+  FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" PATH="$dir/fakebin:$BASE_PATH" \
+    "$TEARDOWN" task-a --force > "$dir/teardown.out" 2> "$dir/teardown.err" \
+    || fail "cleanup fixture failed: $(cat "$dir/teardown.err")"
+  [ ! -e "$dir/home/state/task-a.meta" ] || fail "cleanup left the task record"
+}
+
+run_recovery_cycle() {  # <dir>
+  local dir=$1
+  retire_contributions_observer "$dir"
+  add_stop_custom_check "$dir"
+  run_watcher_bounded "$dir/home" "$dir/fakebin" >"$dir/watch.out" 2>"$dir/watch.err" \
+    || fail "watcher failed: $(cat "$dir/watch.err")"
+}
+
+# The 41 of 44 merge-landed rows in the 2026-11-29..12-06 data whose task was
+# already cleaned up all came back as a recovery wake firstmate could only
+# acknowledge. The watcher settles that recovery itself, records it, and keeps
+# supervising.
+test_merge_landed_after_cleanup_settles_without_a_wake() {
+  local dir state url
+  url=https://github.com/o/r/pull/1
+  dir=$(make_case merge-echo-settled)
+  state="$dir/home/state"
+  merge_task_a "$dir" "$url"
+  clean_up_task_a "$dir"
+  run_recovery_cycle "$dir"
+  ! grep -F 'check: rearm-resurface' "$dir/watch.out" >/dev/null \
+    || fail "merge-echo-settled: a merge-landed row for a cleaned-up task still woke firstmate"
+  assert_grep 'stop-cycle' "$dir/watch.out" \
+    "merge-echo-settled: the watcher did not keep supervising after settling"
+  ! grep -F 'merged-task-a-' "$state/.wake-queue" >/dev/null \
+    || fail "merge-echo-settled: the settled row is still queued"
+  grep -E "$(printf '\tmerge landed after cleanup\t[0-9]+\t[0-9]+\tcheck\tmerged-task-a-%s\tcheck: merge landed: task-a %s$' "$url" "$url")" \
+    "$state/.wake-settled.log" >/dev/null \
+    || fail "merge-echo-settled: the settled row left no durable record: $(cat "$state/.wake-settled.log" 2>&1)"
+  pass "a merge-landed row for a task already cleaned up is settled without a wake and recorded"
+}
+
+test_merge_landed_for_a_recorded_task_still_wakes() {
+  local dir state url
+  url=https://github.com/o/r/pull/1
+  dir=$(make_case merge-echo-recorded)
+  state="$dir/home/state"
+  merge_task_a "$dir" "$url"
+  run_recovery_cycle "$dir"
+  assert_grep 'check: rearm-resurface' "$dir/watch.out" \
+    "merge-echo-recorded: a merge whose task still needs cleanup did not wake firstmate"
+  assert_grep 'merged-task-a-' "$state/.wake-queue" \
+    "merge-echo-recorded: the merge-landed row was consumed without a wake"
+  [ ! -e "$state/.wake-settled.log" ] || fail "merge-echo-recorded: an unsettled row was recorded as settled"
+  pass "a merge-landed row whose task still has its record wakes firstmate"
+}
+
+test_merge_landed_beside_another_row_still_wakes() {
+  local dir state url
+  url=https://github.com/o/r/pull/1
+  dir=$(make_case merge-echo-mixed)
+  state="$dir/home/state"
+  merge_task_a "$dir" "$url"
+  clean_up_task_a "$dir"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_wake_append stale firstmate:fm-other "stale: firstmate:fm-other"' _ \
+    "$ROOT/bin/fm-wake-lib.sh" || fail "merge-echo-mixed: could not queue the second row"
+  run_recovery_cycle "$dir"
+  assert_grep 'check: rearm-resurface' "$dir/watch.out" \
+    "merge-echo-mixed: a recovery holding an unrecognized row did not wake firstmate"
+  assert_grep 'merged-task-a-' "$state/.wake-queue" \
+    "merge-echo-mixed: the merge-landed row was consumed from a recovery that still woke"
+  assert_grep 'stale: firstmate:fm-other' "$state/.wake-queue" \
+    "merge-echo-mixed: the unrecognized row was consumed without a wake"
+  [ ! -e "$state/.wake-settled.log" ] || fail "merge-echo-mixed: a mixed recovery was recorded as settled"
+  pass "a cleaned-up merge-landed row queued beside any other row still wakes firstmate"
+}
+
+test_merge_landed_without_a_durable_record_still_wakes() {
+  local dir state url
+  url=https://github.com/o/r/pull/1
+  dir=$(make_case merge-echo-unrecorded)
+  state="$dir/home/state"
+  merge_task_a "$dir" "$url"
+  clean_up_task_a "$dir"
+  mkdir "$state/.wake-settled.log"
+  run_recovery_cycle "$dir"
+  assert_grep 'check: rearm-resurface' "$dir/watch.out" \
+    "merge-echo-unrecorded: a settle that could not be recorded did not wake firstmate"
+  assert_grep 'merged-task-a-' "$state/.wake-queue" \
+    "merge-echo-unrecorded: an unrecorded row was consumed"
+  pass "a merge-landed row the watcher cannot record still wakes firstmate"
+}
+
 test_merged_poll_stays_armed_when_cleanup_queue_fails() {
   local dir state url rc
   url=https://github.com/o/r/pull/1
@@ -5753,6 +5870,10 @@ test_merged_poll_reregistration_after_notification_is_absorbed
 test_merged_poll_retries_a_failed_upward_report
 test_self_merged_lane_is_still_cleaned_up_by_the_poll
 test_merged_poll_stays_armed_when_cleanup_queue_fails
+test_merge_landed_after_cleanup_settles_without_a_wake
+test_merge_landed_for_a_recorded_task_still_wakes
+test_merge_landed_beside_another_row_still_wakes
+test_merge_landed_without_a_durable_record_still_wakes
 test_self_merge_and_poll_publish_one_outcome
 test_merged_poll_row_carries_the_merge_authority
 test_merged_poll_row_names_no_authority_when_no_record_grants_one
