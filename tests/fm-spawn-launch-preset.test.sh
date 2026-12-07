@@ -680,6 +680,20 @@ test_relaunch_harness_change_drops_the_preset() {
   pass "relaunch onto another harness: the Claude preset is dropped from the launch and the task record"
 }
 
+test_relaunch_refuses_a_claude_wrapper_without_config_dir() {
+  local id=lp-relwrap-a1 out status
+  make_relaunch_case relwrap "$id"
+  install_claude_wrapper "$CASE_DIR/wrapper-bin"
+  write_preset "$HOME_DIR" kit "$(jq -n --arg d "$CASE_DIR/wrapper-bin" '{path_prepend: [$d]}')"
+  out=$(run_relaunch "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "a relaunch whose recorded preset now carries a claude wrapper without a config directory still ran"$'\n'"$out"
+  assert_contains "$out" "declares no claude_config_dir" "the relaunch refusal did not name the missing config directory"
+  assert_equals claude "$(cat "$CASE_DIR/fake/command")" "the running agent was stopped for a relaunch that had to be refused"
+  [ ! -e "$CASE_DIR/fake/launch" ] || fail "a refused relaunch still sent a launch command"
+  pass "relaunch: a recorded preset whose PATH carries a claude wrapper without claude_config_dir refuses before the running agent is stopped"
+}
+
 test_relaunch_keeps_the_opt_out() {
   local id=lp-keepout-a1 out status launch
   make_relaunch_case keepout "$id"
@@ -744,6 +758,7 @@ test_gateway_launch_keeps_one_merged_settings
 test_relaunch_keeps_the_preset
 test_relaunch_harness_change_drops_the_preset
 test_relaunch_refuses_a_broken_preset_before_stopping
+test_relaunch_refuses_a_claude_wrapper_without_config_dir
 test_relaunch_keeps_the_opt_out
 test_relaunch_refuses_dropping_a_default_project_preset
 
