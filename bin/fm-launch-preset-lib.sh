@@ -120,14 +120,17 @@ fm_launch_preset_readable() {
 fm_launch_preset_verdict_dir() {
   local config=$1 name=$2 id=$3 file template
   file=$(fm_launch_preset_file "$config" "$name")
+  # A declared value prints with a leading "v", so an empty string still reads
+  # as declared and is refused below rather than as no verdict_dir at all.
   template=$(jq -r 'if has("verdict_dir") then
       if (.verdict_dir | type) == "string" and (.verdict_dir | explode | any(.[]; . < 32 or . == 127) | not)
-      then .verdict_dir else "\u0001" end
+      then "v" + .verdict_dir else "v\u0001" end
     else empty end' "$file" 2>/dev/null) || {
     echo "error: launch preset $file is not valid JSON" >&2
     return 1
   }
   [ -n "$template" ] || return 0
+  template=${template#v}
   case "$template" in
   /*'{task}'* | \~/*'{task}'*) ;;
   *)

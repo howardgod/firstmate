@@ -1842,6 +1842,12 @@ families_for_changed_path() {
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)
       printf '%s\n' pr-forge
       ;;
+    bin/fm-verdict-*)
+      # The verdict check runs from PR registration (pr-forge) and from the
+      # local-only landing gate, whose tests are pure-contract-unit.
+      printf '%s\n' pr-forge
+      printf '%s\n' pure-contract-unit
+      ;;
     bin/fm-nm-run-lib.sh)
       # Shared no-mistakes run-attribution primitives, sourced by
       # bin/fm-crew-state.sh (pure-contract-unit), bin/fm-teardown.sh's

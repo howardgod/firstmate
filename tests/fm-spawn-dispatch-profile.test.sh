@@ -187,7 +187,7 @@ test_require_verdict_is_recorded_in_the_task_record() {
   rec=$(make_spawn_case require-verdict claude verdict-v1 verdict-v2)
   read_case_record "$rec"
   printf '/usr/local/bin/verify-check\n' > "$HOME_DIR/config/verdict-check"
-  printf '\nVerdict requirement: required\nVerdict folder: %s\n' "$HOME_DIR/data/verdict-v1/verdicts" >> "$HOME_DIR/data/verdict-v1/brief.md"
+  printf '\nVerdict requirement: required\n' >> "$HOME_DIR/data/verdict-v1/brief.md"
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" verdict-v1 "$PROJ_DIR" \
     --mode direct-PR --yolo off --require-verdict)
   status=$?

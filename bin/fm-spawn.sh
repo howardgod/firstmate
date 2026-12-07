@@ -3834,10 +3834,6 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   if [ -n "$LAUNCH_PRESET" ]; then
     PRESET_VERDICT_DIR=$(fm_launch_preset_verdict_dir "$CONFIG" "$LAUNCH_PRESET" "$ID") || exit 1
   fi
-  if [ -n "$PRESET_VERDICT_DIR" ] && [ "$REQUIRE_VERDICT" -eq 0 ]; then
-    echo "error: launch preset $LAUNCH_PRESET declares verdict_dir, so every ship launched with it requires a verdict saved in $PRESET_VERDICT_DIR; re-scaffold the brief with bin/fm-brief.sh --require-verdict --launch-preset $LAUNCH_PRESET and spawn with --require-verdict" >&2
-    exit 1
-  fi
   [ "$REQUIRE_VERDICT" -eq 0 ] || VERDICT_DIR=${PRESET_VERDICT_DIR:-$DATA/$ID/verdicts}
 fi
 CLAUDE_SETTINGS=
@@ -4725,9 +4721,12 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       exit 1
     fi
     # The worker saves its verdicts where the brief says; the gate reads the
-    # recorded folder, so the two must be the same path.
+    # recorded folder, so the two must be the same path. A brief scaffolded
+    # before the folder line existed names the default folder in prose, so it
+    # is compared only when it names a folder or the preset declares one.
     BRIEF_VERDICT_DIR=$(sed -n 's/^Verdict folder: //p' "$BRIEF" | head -n 1)
-    if [ "$REQUIRE_VERDICT" = 1 ] && [ "$BRIEF_VERDICT_DIR" != "$VERDICT_DIR" ]; then
+    if [ "$REQUIRE_VERDICT" = 1 ] && { [ -n "$BRIEF_VERDICT_DIR" ] || [ -n "$PRESET_VERDICT_DIR" ]; } \
+      && [ "$BRIEF_VERDICT_DIR" != "$VERDICT_DIR" ]; then
       echo "error: verdict folder mismatch for $ID: the brief names ${BRIEF_VERDICT_DIR:-no Verdict folder} but this spawn's verdict check reads $VERDICT_DIR ($([ -n "$PRESET_VERDICT_DIR" ] && echo "launch preset $LAUNCH_PRESET's verdict_dir" || echo "this home's default")); re-scaffold the brief with bin/fm-brief.sh --require-verdict$([ -z "$PRESET_VERDICT_DIR" ] || echo " --launch-preset $LAUNCH_PRESET")" >&2
       exit 1
     fi
@@ -4897,6 +4896,13 @@ if [ "$KIND" = ship ]; then
         exit 1
       fi
     fi
+  fi
+  # A preset that declares verdict_dir makes the requirement mandatory for a
+  # fresh ship; checked after the forge=external refusal, which names the
+  # preset itself as what cannot be used there.
+  if [ -n "$PRESET_VERDICT_DIR" ] && [ "$REQUIRE_VERDICT" -eq 0 ]; then
+    echo "error: launch preset $LAUNCH_PRESET declares verdict_dir, so every ship launched with it requires a verdict saved in $PRESET_VERDICT_DIR; re-scaffold the brief with bin/fm-brief.sh --require-verdict --launch-preset $LAUNCH_PRESET and spawn with --require-verdict" >&2
+    exit 1
   fi
   # Self-repository publication gate (bin/fm-role-lib.sh): a ship task whose
   # project is firstmate's own repository may launch a publishing contract only
