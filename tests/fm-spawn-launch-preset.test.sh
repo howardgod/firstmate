@@ -235,6 +235,7 @@ install_claude_wrapper() {
   mkdir -p "$1"
   cat > "$1/claude" <<'SH'
 #!/bin/sh
+for a in "$@"; do printf 'arg:%s\n' "$a"; done
 printf 'wrapper:CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR-unset}"
 printf 'wrapper:trusted=%s\n' "$(jq -r --arg p "$(pwd -P)" '.projects[$p].hasTrustDialogAccepted // false' \
   "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null || echo no-store)"
@@ -283,7 +284,7 @@ test_claude_wrapper_law() {
 }
 
 test_declared_config_dir_gets_the_trust_and_the_launch() {
-  local id=lp-store-a1 out status seen store
+  local id=lp-store-a1 out status seen store dirs dir
   make_case store "$id"
   store="$CASE_DIR/preset-store"
   mkdir -p "$store"
@@ -302,7 +303,16 @@ test_declared_config_dir_gets_the_trust_and_the_launch() {
   seen=$(cd "$WT_DIR" && run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
   assert_contains "$seen" "wrapper:CLAUDE_CONFIG_DIR=$store" "the worker was not launched with the preset's config directory"
   assert_contains "$seen" 'wrapper:trusted=true' "the worker's own store does not trust the directory it starts in"
-  pass "claude_config_dir: trust is registered in the declared store before launch, the worker is launched with that CLAUDE_CONFIG_DIR, and the spawn's own store is left untouched"
+
+  # Every directory the launch adds with --add-dir is trusted in that same
+  # store, or the worker stops on Claude's "Adding a new directory" dialog.
+  dirs=$(arg_after "$seen" --add-dir)
+  [ "$(printf '%s\n' "$dirs" | grep -c .)" -ge 4 ] || fail "the launch did not grant the task-channel directories"$'\n'"$seen"
+  while IFS= read -r dir; do
+    assert_equals true "$(trusted_in "$store" "$dir")" "--add-dir $dir is not trusted in the preset's declared store"
+    assert_equals no-store "$(trusted_in "$HOME_DIR/user-home" "$dir")" "--add-dir $dir was trusted in the spawn's own store"
+  done <<<"$dirs"
+  pass "claude_config_dir: trust for the worktree and every --add-dir directory is registered in the declared store before launch, the worker is launched with that CLAUDE_CONFIG_DIR, and the spawn's own store is left untouched"
 }
 
 test_declared_config_dir_with_a_worker_account() {

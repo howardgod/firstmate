@@ -11,12 +11,16 @@
 # Usage: fm-claude-trust.sh <worktree> <project>
 #        fm-claude-trust.sh --secondmate-home <home> <id>
 #        fm-claude-trust.sh --lab-home <home>
+#        fm-claude-trust.sh --task-channel <dir> <state-dir> <data-dir>
 #   <worktree>  the isolated task worktree this spawn launches into
 #   <project>   the primary checkout that worktree belongs to
 #   <home>      the seeded secondmate home this spawn launches into
 #   <id>        the secondmate id that home must already be marked for
 #   --lab-home  the disposable lab home bin/fm-live-lab.sh launches a lab
 #               primary in
+#   --task-channel  one directory a ship or scout worker is granted with
+#               --add-dir outside its worktree, under the home's <state-dir>
+#               and <data-dir>, or this code root's .agents/skills
 # Prints one line naming what it registered; refuses loudly on anything else.
 #
 # WHY THIS EXISTS. Claude Code gates a folder it has never seen behind an
@@ -159,6 +163,20 @@
 # trust-only for the same reason as a secondmate home, and bin/fm-live-lab.sh
 # removes the entry again when it tears the lab down.
 #
+# TASK-CHANNEL MODE. Claude Code shows a separate "Adding a new directory"
+# dialog at startup for an --add-dir directory its store does not trust, with
+# the cursor on "No, exit", so it wedges a worker exactly like the workspace
+# dialog. Its check (verified 2026-12-07 by disassembling Claude Code 2.1.337)
+# reads the same store and the same keys as the workspace check: the
+# directory's canonical project root, then each directory from the added one
+# up to that root, so an entry on the added directory itself is enough. The
+# evidence is structural: the directory must be one of the task-channel
+# directories bin/fm-spawn.sh grants - <state-dir>/operational-inbox,
+# <state-dir>/<name>.inbox, <data-dir>/<name> - or this script's own code
+# root's .agents/skills, judged on resolved paths, so nothing else in the home,
+# and never the home itself, is trusted. It is trust-only, like a secondmate
+# home.
+#
 # Only the launching user's own store is written. In worktree mode: the
 # projects entries for the worktree path and the resolved canonical project
 # path in ${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json, which must be a regular
@@ -190,6 +208,7 @@ usage() {
   echo "usage: fm-claude-trust.sh <worktree> <project>" >&2
   echo "       fm-claude-trust.sh --secondmate-home <home> <id>" >&2
   echo "       fm-claude-trust.sh --lab-home <home>" >&2
+  echo "       fm-claude-trust.sh --task-channel <dir> <state-dir> <data-dir>" >&2
   exit 2
 }
 
@@ -212,6 +231,16 @@ case "${1:-}" in
     SUB_ID=
     PROJ_ARG=
     SCOPE_NOUN="lab home"
+    ;;
+  --task-channel)
+    [ "$#" -eq 4 ] || usage
+    MODE=task-channel
+    TARGET_ARG=$2
+    CHANNEL_STATE_ARG=$3
+    CHANNEL_DATA_ARG=$4
+    SUB_ID=
+    PROJ_ARG=
+    SCOPE_NOUN="task-channel directory"
     ;;
   '' | -h | --help)
     usage
@@ -329,6 +358,23 @@ if [ "$MODE" = worktree ]; then
     CANON_GIT_DIR=$(real_dir "${CANON_GIT_DIR:-}") || true
     [ -n "$CANON_GIT_DIR" ] && [ "$CANON_GIT_DIR" = "$PROJ_COMMON" ] \
       || refuse "project '$PROJ_REAL' is a linked worktree whose primary checkout could not be resolved"
+  fi
+elif [ "$MODE" = task-channel ]; then
+  CHANNEL_STATE=$(real_dir "$CHANNEL_STATE_ARG") || true
+  [ -n "$CHANNEL_STATE" ] || refuse "state directory '$CHANNEL_STATE_ARG' is not an accessible directory"
+  CHANNEL_DATA=$(real_dir "$CHANNEL_DATA_ARG") || true
+  [ -n "$CHANNEL_DATA" ] || refuse "data directory '$CHANNEL_DATA_ARG' is not an accessible directory"
+  CHANNEL_SKILLS=$(real_dir "$(dirname -- "${BASH_SOURCE[0]}")/../.agents/skills") || true
+  CHANNEL_PARENT=$(dirname -- "$TARGET_REAL")
+  CHANNEL_NAME=$(basename -- "$TARGET_REAL")
+  if [ -n "$CHANNEL_SKILLS" ] && [ "$TARGET_REAL" = "$CHANNEL_SKILLS" ]; then
+    :
+  elif [ "$CHANNEL_PARENT" = "$CHANNEL_STATE" ] && case "$CHANNEL_NAME" in operational-inbox | ?*.inbox) true ;; *) false ;; esac; then
+    :
+  elif [ "$CHANNEL_PARENT" = "$CHANNEL_DATA" ]; then
+    :
+  else
+    refuse "'$TARGET_REAL' is not a task-channel directory: it must be <state-dir>/operational-inbox, <state-dir>/<name>.inbox, <data-dir>/<name>, or this code root's .agents/skills"
   fi
 elif [ "$MODE" = lab-home ]; then
   LAB_MARKER="$TARGET_REAL/$FM_GATE_LAB_MARKER"

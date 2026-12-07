@@ -1836,7 +1836,7 @@ The file holds one JSON object with these optional keys and no others.
 | `env` | object of name to string | Environment variables set to the literal values. |
 | `path_prepend` | array of absolute directories | Directories placed in front of the worker pane's own `PATH`. |
 | `settings_command` | array of strings | A command run at every launch whose standard output is one JSON object of Claude Code settings. |
-| `claude_config_dir` | absolute path of an existing directory | The Claude config directory the worker reads, set as its `CLAUDE_CONFIG_DIR`; firstmate also registers the worker's workspace trust in that directory's `.claude.json`. |
+| `claude_config_dir` | absolute path of an existing directory | The Claude config directory the worker reads, set as its `CLAUDE_CONFIG_DIR`; firstmate also registers trust for the worker's local copy and for each task-channel directory it is granted with `--add-dir` in that directory's `.claude.json`. |
 
 ```json
 {

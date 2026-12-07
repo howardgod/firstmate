@@ -838,6 +838,39 @@ test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded() {
   pass "fm-spawn.sh: a claude secondmate spawn refuses when home trust cannot be recorded"
 }
 
+# --- task-channel mode -------------------------------------------------------
+
+# run_channel_trust <config> <dir> <state> <data>
+run_channel_trust() {
+  CLAUDE_CONFIG_DIR="$1" HOME="$1" "$TRUST" --task-channel "$2" "$3" "$4" 2>&1
+}
+
+test_task_channel_directories_are_trusted_and_nothing_wider() {
+  local case_dir="$TMP_ROOT/channel" config state data out rc d store skills
+  config="$case_dir/claude-config"
+  state="$case_dir/home/state"
+  data="$case_dir/home/data"
+  mkdir -p "$config" "$state/operational-inbox" "$state/ch-a1.inbox" "$state/watch" "$data/ch-a1/sub" \
+    "$case_dir/elsewhere"
+  store="$config/.claude.json"
+  skills=$(cd "$ROOT/.agents/skills" && pwd -P)
+  for d in "$state/operational-inbox" "$state/ch-a1.inbox" "$data/ch-a1" "$skills"; do
+    out=$(run_channel_trust "$config" "$d" "$state" "$data"); rc=$?
+    expect_code 0 "$rc" "task-channel directory $d should be trusted: $out"
+    assert_trusted "$store" "$(cd "$d" && pwd -P)" "task-channel directory $d was not trusted"
+  done
+  for d in "$state" "$data" "$case_dir/home" "$state/watch" "$data/ch-a1/sub" "$case_dir/elsewhere" "$ROOT/.agents"; do
+    out=$(run_channel_trust "$config" "$d" "$state" "$data"); rc=$?
+    expect_code 1 "$rc" "$d is not a task-channel directory and should be refused: $out"
+    assert_contains "$out" "is not a task-channel directory" "the refusal for $d did not name the reason"
+    assert_not_trusted "$store" "$(cd "$d" && pwd -P)" "$d was trusted although it is not a task-channel directory"
+  done
+  assert_store_value "$store" 'undefined' "task-channel trust must not carry external-import consent" \
+    projects "$(cd "$state/operational-inbox" && pwd -P)" hasClaudeMdExternalIncludesApproved
+  pass "fm-claude-trust.sh --task-channel: the operational inbox, a task inbox, a task data directory, and the code root's skills are trusted, trust-only; state, data, the home, other state directories, nested data, and unrelated paths are refused"
+}
+
+test_task_channel_directories_are_trusted_and_nothing_wider
 test_fresh_worktree_is_trusted
 test_fresh_worktree_also_trusts_the_project_root_without_import_consent
 test_registration_carries_forward_existing_import_consent
