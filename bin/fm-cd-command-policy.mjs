@@ -17,6 +17,14 @@
 // glob, or option-bearing target is never resolved and stays denied, as does
 // every pushd and popd. Without --home no target is exempt.
 //
+// One denied shape is also rewritable: the command's only persistent cd is a
+// plain leading `cd <args> &&` (first word of the first list node, no
+// assignment, wrapper, `command`, or `builtin` prefix). Running that whole
+// command inside one subshell keeps every effect except the persistent cwd
+// change, so the verdict is `rewrite` instead of `deny`. It still carries the
+// persistent-cd code and reason: a transport that cannot rewrite the tool input
+// renders it exactly as a deny.
+//
 // The shell tokenizer and command-position analysis are imported from
 // bin/fm-arm-command-policy.mjs, the sole owner of firstmate's shell
 // classification, so this guard never duplicates shell lexing. This policy
@@ -57,6 +65,10 @@ function nodePersists(separators, index) {
 
 function deny(code) {
   return { decision: "deny", code, reason: REASONS[code] };
+}
+
+function isLeadingCdAndChain(denied, separators) {
+  return denied.index === 0 && denied.wordIndex === 0 && denied.command.value === "cd" && separators[0] === "&&";
 }
 
 function hasPathQualifiedCommandPrefix(position) {
@@ -111,6 +123,7 @@ function decision(command, { home = "" } = {}) {
   if (lexed.error) return { decision: "allow" };
 
   const { nodes, separators } = splitProgram(lexed.tokens);
+  const denied = [];
   for (let index = 0; index < nodes.length; index += 1) {
     if (!nodePersists(separators, index)) continue;
     // commandPosition ignores subshell/brace groups, quoted data, comments, and
@@ -129,9 +142,13 @@ function decision(command, { home = "" } = {}) {
     if (!CD_BUILTINS.has(command.value)) continue;
     if (position.wrappers.some((wrapper) => FORKING_WRAPPERS.has(wrapper))) continue;
     if (cdTargetsHome(command, position, wordIndex, home)) continue;
-    return deny("persistent-cd");
+    denied.push({ index, wordIndex, command });
   }
-  return { decision: "allow" };
+  if (denied.length === 0) return { decision: "allow" };
+  if (denied.length === 1 && isLeadingCdAndChain(denied[0], separators)) {
+    return { ...deny("persistent-cd"), decision: "rewrite" };
+  }
+  return deny("persistent-cd");
 }
 
 function parseArguments(argv) {
@@ -186,7 +203,7 @@ if (invokedDirectly()) {
       if (result.decision === "allow") {
         process.stdout.write("allow\n");
       } else {
-        process.stdout.write(`deny\t${result.code}\t${result.reason}\n`);
+        process.stdout.write(`${result.decision}\t${result.code}\t${result.reason}\n`);
       }
     }
   } catch (error) {
