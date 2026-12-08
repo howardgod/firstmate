@@ -9,8 +9,9 @@
 # proves the decision matrix, the harness-output shaping, the primary-checkout
 # scoping (including the deliberate secondmate-home difference from the turn-end
 # guard), the fail-open transport behavior, the prefilter fast path, the
-# end-to-end cwd-leak regression, and the per-harness wiring. No harness is
-# spawned; live per-harness evidence lives in docs/cd-guard.md.
+# end-to-end cwd-leak regression, the Claude subshell rewrite, and the
+# per-harness wiring. No harness is spawned; live per-harness evidence lives in
+# docs/cd-guard.md.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -85,7 +86,7 @@ matrix_case B05 deny 'cd /abs/path'
 matrix_case B06 deny 'pushd projects/foo'
 matrix_case B07 deny 'popd'
 matrix_case B08 deny 'X=1 cd projects/foo'
-matrix_case B09 deny 'cd projects/foo && tasks-axi add x'
+matrix_case B09 rewrite 'cd projects/foo && tasks-axi add x'
 matrix_case B10 deny 'echo before; cd projects/foo'
 matrix_case B11 deny 'true && cd projects/foo'
 matrix_case B12 deny 'tasks-axi done x || cd projects/foo'
@@ -104,6 +105,29 @@ matrix_case B24 deny 'command builtin cd projects/foo'
 matrix_case B25 deny 'builtin command cd projects/foo'
 matrix_case B26 deny 'command -p cd projects/foo'
 matrix_case B27 deny 'command -- cd projects/foo'
+
+# REWRITE: the only persistent cd is a plain leading `cd <dir> &&`. Claude's
+# stdin entry wraps the whole command in one subshell; every other entry form
+# still denies it.
+matrix_case R01 rewrite 'cd projects/foo && git status && ls'
+matrix_case R02 rewrite 'cd projects/foo && make | tee log'
+matrix_case R03 rewrite 'cd projects/foo && make || echo failed'
+matrix_case R04 rewrite $'cd projects/foo && make\necho done'
+matrix_case R05 rewrite 'cd projects/foo && ls # trailing comment'
+matrix_case R06 rewrite '"cd" projects/foo && ls'
+matrix_case R07 rewrite 'cd -- projects/foo && ls'
+
+# STILL DENIED: a persistent cd shape other than one plain leading `cd <dir> &&`.
+matrix_case D01 deny 'cd projects/foo; ls'
+matrix_case D02 deny 'cd projects/foo || exit 1'
+matrix_case D03 deny 'pushd projects/foo && ls'
+matrix_case D04 deny 'X=1 cd projects/foo && ls'
+matrix_case D05 deny 'command cd projects/foo && ls'
+matrix_case D06 deny 'builtin cd projects/foo && ls'
+matrix_case D07 deny 'true && cd projects/foo && ls'
+matrix_case D08 deny 'cd projects/foo && cd bar && ls'
+matrix_case D09 deny 'cd projects/foo && ls; cd ..'
+matrix_case D10 deny $'cd projects/foo && ls\ncd bar'
 
 # ALLOW: not a persistent top-level cwd change (scoped, data, or non-cd).
 matrix_case A01 allow 'git -C projects/foo status'
@@ -200,6 +224,18 @@ run_matrix_entry() {
       ;;
   esac
 
+  if [ "$expected" = rewrite ] && [ "$entry" = claude ]; then
+    [ "$rc" -eq 0 ] || fail "$id via claude must rewrite with exit 0, got exit $rc: $(cat "$err_file")"
+    [ ! -s "$err_file" ] || fail "$id via claude rewrite must leave stderr empty: $(cat "$err_file")"
+    jq -e --arg cmd "$cmd" '
+      .hookSpecificOutput.hookEventName == "PreToolUse"
+      and (.hookSpecificOutput | has("permissionDecision") | not)
+      and .hookSpecificOutput.updatedInput == {command: ("(" + $cmd + "\n)")}
+    ' "$out_file" >/dev/null 2>&1 \
+      || fail "$id via claude must print an updatedInput wrapping the command in a subshell: $(cat "$out_file")"
+    return
+  fi
+
   if [ "$expected" = allow ]; then
     [ "$rc" -eq 0 ] || fail "$id via $entry must allow, got exit $rc: $(cat "$err_file")"
     [ ! -s "$out_file" ] || fail "$id via $entry allow must leave stdout empty: $(cat "$out_file")"
@@ -225,7 +261,7 @@ test_full_acceptance_matrix() {
       run_matrix_entry "${MATRIX_IDS[$i]}" "${MATRIX_EXPECTED[$i]}" "$entry" "${MATRIX_COMMANDS[$i]}"
     done
   done
-  pass "cd-guard acceptance matrix: ${#MATRIX_IDS[@]} cases x 5 harness entry forms, block/allow all correct"
+  pass "cd-guard acceptance matrix: ${#MATRIX_IDS[@]} cases x 5 harness entry forms, block/rewrite/allow all correct"
 }
 
 # --- primary-checkout scoping ----------------------------------------------
@@ -304,6 +340,63 @@ test_e2e_cwd_leak_regression() {
   expect_code 2 "$rc" "guard must deny the stray persistent cd that caused the leak"
   assert_contains "$out" '[persistent-cd]' "leak-preventing block must carry the reason code"
   pass "cd-guard: reproduces the cwd leak and denies the exact command that causes it"
+}
+
+# --- Claude subshell rewrite, end to end -----------------------------------
+
+# A full PreToolUse payload as Claude Code sends it for a Bash call.
+claude_bash_payload() {
+  jq -cn --arg command "$1" --arg cwd "$PRIMARY" '{
+    session_id: "0b6c1d2e-cd-guard-test",
+    transcript_path: "/tmp/cd-guard-test.jsonl",
+    cwd: $cwd,
+    permission_mode: "default",
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: {command: $command, description: "Run make in the clone", timeout: 120000, run_in_background: false},
+    tool_use_id: "toolu_cd_guard_test"
+  }'
+}
+
+# Run the rewritten text the way the primary's persistent shell would: from the
+# home, then report where that shell is afterwards.
+run_in_persistent_shell() {
+  local home=$1 command=$2
+  bash -c 'cd "$1" || exit 99; eval "$2"; printf "AFTER=%s\n" "$PWD"' _ "$home" "$command"
+}
+
+test_claude_rewrite_end_to_end() {
+  local home cmd out err rc rewritten ran
+  home="$TMP_ROOT/rewrite-home"
+  make_primary_fixture "$home" >/dev/null
+  mkdir -p "$home/projects/foo"
+  for cmd in \
+    'cd projects/foo && pwd > ran.txt' \
+    'cd projects/foo && pwd > ran.txt # trailing comment' \
+    $'cd projects/foo && cat > ran.txt <<EOF\nheredoc body\nEOF' \
+    $'cd projects/foo && touch first.txt\npwd > ran.txt'; do
+    rm -f "$home/projects/foo/ran.txt" "$home/ran.txt"
+    out=$(claude_bash_payload "$cmd" | "$home/bin/fm-cd-pretool-check.sh" --claude 2>"$TMP_ROOT/rewrite.err"); rc=$?
+    err=$(cat "$TMP_ROOT/rewrite.err")
+    expect_code 0 "$rc" "claude rewrite must exit 0 for: $cmd"
+    [ -z "$err" ] || fail "claude rewrite must leave stderr empty for: $cmd: $err"
+    printf '%s' "$out" | jq -e --arg cmd "$cmd" '
+      (.hookSpecificOutput | has("permissionDecision") | not)
+      and .hookSpecificOutput.updatedInput == {command: ("(" + $cmd + "\n)"), description: "Run make in the clone", timeout: 120000, run_in_background: false}
+      and (.hookSpecificOutput.additionalContext | test("subshell"))
+    ' >/dev/null || fail "claude rewrite must keep every other tool_input field and add context: $out"
+    rewritten=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.updatedInput.command')
+    ran=$(run_in_persistent_shell "$home" "$rewritten")
+    assert_contains "$ran" "AFTER=$home" "the persistent shell must stay at the home after: $cmd"
+    [ -f "$home/projects/foo/ran.txt" ] || fail "the rewritten command must run inside the cd target: $cmd"
+    [ ! -e "$home/ran.txt" ] || fail "the rewritten command must not run its body from the home: $cmd"
+  done
+
+  # Without a payload there is no tool_input to rewrite, so the CLI form denies.
+  out=$("$home/bin/fm-cd-pretool-check.sh" --claude --command 'cd projects/foo && ls' 2>&1); rc=$?
+  expect_code 2 "$rc" "claude CLI form without a payload must keep denying"
+  assert_contains "$out" '[persistent-cd]' "claude CLI-form deny must carry the reason code"
+  pass "cd-guard: Claude payload rewrites a leading cd && chain into a subshell that runs in the target and leaves the shell at the home"
 }
 
 # --- fail-open transport behavior ------------------------------------------
@@ -386,6 +479,8 @@ test_policy_cli_direct() {
   policy="$ROOT/bin/fm-cd-command-policy.mjs"
   [ "$(node "$policy" --command 'cd projects/foo' | cut -f1)" = deny ] \
     || fail "policy CLI must deny a bare top-level cd"
+  [ "$(node "$policy" --command 'cd projects/foo && make' | cut -f1-2)" = "rewrite$(printf '\t')persistent-cd" ] \
+    || fail "policy CLI must mark a leading cd && chain rewritable with the persistent-cd code"
   [ "$(node "$policy" --command 'git -C projects/foo status')" = allow ] \
     || fail "policy CLI must allow git -C"
   [ "$(node "$policy" --command '(cd projects/foo && pwd)')" = allow ] \
@@ -396,7 +491,7 @@ test_policy_cli_direct() {
     || fail "policy CLI must allow a literal absolute cd to the --home path"
   [ "$(node "$policy" --command "cd $PRIMARY" | cut -f1)" = deny ] \
     || fail "policy CLI without --home must exempt no cd target"
-  pass "cd-guard: fm-cd-command-policy.mjs CLI honors the deny/allow output contract"
+  pass "cd-guard: fm-cd-command-policy.mjs CLI honors the deny/rewrite/allow output contract"
 }
 
 # --- per-harness wiring -----------------------------------------------------
@@ -419,6 +514,7 @@ test_inert_in_child_worktree
 test_inert_when_not_firstmate_repo
 test_inert_when_not_a_git_repo
 test_e2e_cwd_leak_regression
+test_claude_rewrite_end_to_end
 test_fail_open_empty_stdin
 test_fail_open_unparseable_json
 test_fail_open_missing_node
