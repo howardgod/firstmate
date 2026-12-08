@@ -977,6 +977,7 @@ The flag is a home-local preference and is not inherited by secondmate homes; [`
 The optional local, gitignored `config/verdict-check` file names the command that decides whether a task spawned with `--require-verdict` may have its ready report accepted.
 Its first line is the command: an absolute path, optionally followed by fixed arguments, split on whitespace with no shell quoting or expansion.
 Each task's verdict folder is `<data>/<task-id>/verdicts`, where `<data>` is this home's `data/` directory; `bin/fm-brief.sh --require-verdict` names that exact folder in the brief.
+The check refuses a relative folder, so `FM_DATA_OVERRIDE` and `FM_HOME` must be absolute paths for it to pass.
 The command runs with one of two argument shapes:
 
 | Ready report | Run by | Arguments after `<command>` |
@@ -989,7 +990,7 @@ Exit 0 accepts the ready report: the PR is registered as usual, or the branch he
 Any other exit, or a run longer than 120 seconds, refuses and reports the first non-blank line the command wrote to stderr as the reason.
 Until a check passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.
 `bin/fm-merge-local.sh` never reads a recorded pass: before it lands a `local-only` task with the requirement it runs the check again on that head and the branch's current tip, and lands only if that run passes and the tip has not moved since, so a landing never lands a head whose latest check refused.
-The pass that `bin/fm-verdict-check.sh` or a landing records is only the readiness signal: each check run first discards the previous pass, a recorded refusal wins over a pass, and two overlapping checks can leave the task reading ready early, which the landing's own check still catches.
+The pass that `bin/fm-verdict-check.sh` or a landing records is only the readiness signal: each `bin/fm-verdict-check.sh` run first discards the previous pass, a recorded refusal wins over a pass, and two overlapping checks can leave the task reading ready early, which the landing's own check still catches.
 Firstmate stays generic: it never reads the verdict files itself, so what a passing verdict means is entirely the configured command's decision.
 Only tasks spawned with `--require-verdict` (scaffolded with `bin/fm-brief.sh --require-verdict`, recorded as `require_verdict=1` in the task metadata and kept by a relaunch) run the check; every other task is unaffected.
 The flag is refused on a `forge=external` project, whose ready reports never pass through the registration that runs the check.

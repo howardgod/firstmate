@@ -25,10 +25,14 @@ fm_verdict_refuse() {
 
 # fm_verdict_run <config-dir> <state> <id> <subject> <worktree> <arg>...
 # Runs the first line of <config-dir>/verdict-check, split on whitespace, as
-# `<command words> <worktree> <arg>...` under a 120-second bound. Exit 0
+# `<command words> <worktree> <arg>...` under a 120-second bound. The second
+# <arg> is always the verdict folder, which must be absolute: the check may
+# run from the task worktree, where a relative folder names a path the worker
+# controls. Exit 0
 # removes the refusal record and returns 0. An absent or blank config, a
-# missing worktree, any other exit, or a timeout refuses through
-# fm_verdict_refuse, with the first non-blank stderr line as the reason.
+# missing worktree, a relative verdict folder, any other exit, or a timeout
+# refuses through fm_verdict_refuse, with the first non-blank stderr line as
+# the reason.
 fm_verdict_run() {
   local config=$1/verdict-check state=$2 id=$3 subject=$4 wt=$5 rc=0 err reason
   local -a cmd=()
@@ -38,6 +42,8 @@ fm_verdict_run() {
     || fm_verdict_refuse "$state" "$id" "$subject" "this task requires a verdict but $config names no check command" || return 1
   [ -n "$wt" ] && [ -d "$wt" ] \
     || fm_verdict_refuse "$state" "$id" "$subject" "the task worktree is unavailable to the verdict check" || return 1
+  case "${2:-}" in /*) ;; *) fm_verdict_refuse "$state" "$id" "$subject" \
+    "the verdict folder '${2:-}' is not absolute; set FM_DATA_OVERRIDE (or FM_HOME) to an absolute path" || return 1 ;; esac
   err=$(fm_run_timed 120 "${cmd[@]}" "$wt" "$@" 2>&1 >/dev/null) || rc=$?
   if [ "$rc" != 0 ]; then
     reason=$(printf '%s\n' "$err" | sed '/^[[:space:]]*$/d' | head -1)

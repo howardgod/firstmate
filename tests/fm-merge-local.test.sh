@@ -441,6 +441,28 @@ test_unchecked_head_on_the_base_tip_is_not_ready() {
   pass 'a done head already on the base tip still needs a passing verdict check before it reads ready'
 }
 
+# A relative data folder would let a check that runs from the task worktree
+# read a folder the worker controls, so the check and the landing refuse it
+# before the command runs.
+test_relative_verdict_folder_is_refused() {
+  local out
+  make_case verdict-relative
+  printf 'require_verdict=1\n' >> "$META"
+  printf '#!/bin/sh\nprintf ran >> "%s"\n' "$CASE/verdict.log" > "$CASE/verdict-check"
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  record_done || fail 'done head was not accepted'
+  out=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" FM_DATA_OVERRIDE=data FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    bash "$ROOT/bin/fm-verdict-check.sh" local-task 2>&1) && fail "a check with a relative verdict folder passed: $out"
+  case "$out" in *"verdict folder 'data/local-task/verdicts' is not absolute; set FM_DATA_OVERRIDE"*) ;; *) fail "the check refusal did not name the relative folder and the variable: $out" ;; esac
+  out=$(cd "$HOME_DIR" && FM_ROOT_OVERRIDE="$HOME_DIR" FM_HOME="$HOME_DIR" FM_DATA_OVERRIDE=data FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    bash "$ROOT/bin/fm-merge-local.sh" local-task 2>&1) && fail "a landing with a relative verdict folder succeeded: $out"
+  case "$out" in *"is not absolute; set FM_DATA_OVERRIDE"*) ;; *) fail "the landing refusal did not name the variable: $out" ;; esac
+  [ ! -e "$CASE/verdict.log" ] || fail 'the check command ran with a relative verdict folder'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'the refused landing moved the branch'
+  pass 'a relative verdict folder is refused by the check and the landing before the command runs'
+}
+
 # A local-only task without the requirement is never checked: the command
 # refuses, and its landing is unchanged.
 test_unflagged_task_has_no_verdict_gate() {
@@ -460,4 +482,5 @@ fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_d
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
   test_verdict_required_landing test_landing_trusts_only_its_own_check \
-  test_unchecked_head_on_the_base_tip_is_not_ready test_unflagged_task_has_no_verdict_gate
+  test_unchecked_head_on_the_base_tip_is_not_ready test_relative_verdict_folder_is_refused \
+  test_unflagged_task_has_no_verdict_gate
