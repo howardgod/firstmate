@@ -974,18 +974,30 @@ The flag is a home-local preference and is not inherited by secondmate homes; [`
 
 ## Verdict check (config/verdict-check)
 
-The optional local, gitignored `config/verdict-check` file names the command that decides whether a task spawned with `--require-verdict` may have its PR registered as ready.
+The optional local, gitignored `config/verdict-check` file names the command that decides whether a task spawned with `--require-verdict` may have its ready report accepted.
 Its first line is the command: an absolute path, optionally followed by fixed arguments, split on whitespace with no shell quoting or expansion.
-`bin/fm-pr-check.sh` runs it as `<command> <task worktree> <pr-number> <data>/<task-id>/verdicts` before it records the PR, where `<data>` is this home's `data/` directory.
-Exit 0 registers the PR as usual.
-Any other exit, or a run longer than 120 seconds, refuses the registration and reports the first non-blank line the command wrote to stderr as the reason.
-Until a registration passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.
+Each task's verdict folder is `<data>/<task-id>/verdicts`, where `<data>` is this home's `data/` directory; `bin/fm-brief.sh --require-verdict` names that exact folder in the brief.
+The check refuses a relative folder, so `FM_DATA_OVERRIDE` and `FM_HOME` must be absolute paths for it to pass.
+The command runs with one of two argument shapes:
+
+| Ready report | Run by | Arguments after `<command>` |
+| --- | --- | --- |
+| A PR | `bin/fm-pr-check.sh`, before it records the PR | `<task worktree> <pr-number> <verdict folder>` |
+| A `local-only` ready branch | `bin/fm-verdict-check.sh <task-id>`, after the task's done report is accepted, and `bin/fm-merge-local.sh` before it lands the branch | `<task worktree> no-pr <verdict folder> <base commit> <head commit>` |
+
+For a ready branch, `<head commit>` is the head the done report latched, which `bin/fm-merge-local.sh` would land, and `<base commit>` is the current tip of the branch it lands on; the literal `no-pr` stands where a PR number would be.
+Exit 0 accepts the ready report: the PR is registered as usual, or the branch head is recorded as passed on that base commit.
+Any other exit, or a run longer than 120 seconds, refuses and reports the first non-blank line the command wrote to stderr as the reason.
+Until a check passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.
+`bin/fm-merge-local.sh` never reads a recorded pass: before it lands a `local-only` task with the requirement it runs the check again on that head and the branch's current tip, and lands only if that run passes and the tip has not moved since, so a landing lands only a head whose check, run by that landing, passed.
+The pass that `bin/fm-verdict-check.sh` or a landing records is only the readiness signal: each `bin/fm-verdict-check.sh` run first discards the previous pass, a recorded refusal wins over a pass, and two overlapping checks can leave the task reading ready early, which the landing's own check still catches.
 Firstmate stays generic: it never reads the verdict files itself, so what a passing verdict means is entirely the configured command's decision.
+The worker writes its verdicts into the verdict folder itself, so the folder's contents, including any link placed there, are worker-controlled; telling a genuine verdict from a planted one is the configured command's job.
 Only tasks spawned with `--require-verdict` (scaffolded with `bin/fm-brief.sh --require-verdict`, recorded as `require_verdict=1` in the task metadata and kept by a relaunch) run the check; every other task is unaffected.
-The flag is refused on `local-only` and on a `forge=external` project, whose ready reports never pass through PR registration.
-A `--require-verdict` spawn is refused when the file is missing or blank, and a registration for such a task is refused the same way if the file has been removed since.
+The flag is refused on a `forge=external` project, whose ready reports never pass through the registration that runs the check.
+A `--require-verdict` spawn is refused when the file is missing or blank, and a check for such a task is refused the same way if the file has been removed since.
 The merge-time re-record in `bin/fm-pr-merge.sh` does not run the check.
-The file is a home-local preference and is not inherited by secondmate homes; [`bin/fm-pr-check.sh`](../bin/fm-pr-check.sh) owns the mechanics.
+The file is a home-local preference and is not inherited by secondmate homes; [`bin/fm-verdict-lib.sh`](../bin/fm-verdict-lib.sh) owns how the command runs.
 
 ## Task status archive (config/status-archive)
 

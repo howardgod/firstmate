@@ -60,15 +60,16 @@
 #   base_branch= in state/<id>.meta, which a relaunch reuses and later review and
 #   cleanup read; it is refused on secondmates and relaunches, and without it
 #   nothing changes.
-#   --require-verdict opts a ship whose mode opens a PR into the verdict gate:
-#   its ready report is registered only after this home's config/verdict-check
-#   command passes for the PR (bin/fm-pr-check.sh owns the gate). A fresh spawn
-#   refuses it when that config is missing or blank, and refuses a brief that
-#   disagrees with the flag in either direction about the fixed
-#   "Verdict requirement: required" line bin/fm-brief.sh --require-verdict writes.
-#   It is recorded as require_verdict=1 in state/<id>.meta, which a relaunch
-#   reuses; it is refused on scouts, secondmates, local-only, a forge=external
-#   project (its review never passes through PR registration), and relaunches.
+#   --require-verdict opts a ship into the verdict gate: its ready report is
+#   accepted only after this home's config/verdict-check command passes for it
+#   (bin/fm-pr-check.sh owns the gate for a PR, bin/fm-verdict-check.sh for a
+#   local-only branch). A fresh spawn refuses it when that config is missing or
+#   blank, and refuses a brief that disagrees with the flag in either direction
+#   about the fixed "Verdict requirement: required" line bin/fm-brief.sh
+#   --require-verdict writes. It is recorded as require_verdict=1 in
+#   state/<id>.meta, which a relaunch reuses; it is refused on scouts,
+#   secondmates, a forge=external project (its review never passes through
+#   that registration), and relaunches.
 #   Ship/scout launches always put fm-dod-lib.sh's current worker role scope
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
@@ -1492,10 +1493,6 @@ else
       UPSTREAM_CONSENT=$(fm_role_scope_norm "$UPSTREAM_CONSENT")
     fi
     if [ "$REQUIRE_VERDICT" -eq 1 ]; then
-      [ "$MODE" != local-only ] || {
-        echo "error: --require-verdict needs a PR to check, and local-only opens none; drop it or choose a PR delivery mode" >&2
-        exit 1
-      }
       VERDICT_CHECK_WORDS=()
       [ ! -f "$CONFIG/verdict-check" ] || read -r -a VERDICT_CHECK_WORDS < "$CONFIG/verdict-check" || true
       [ "${#VERDICT_CHECK_WORDS[@]}" -gt 0 ] || {

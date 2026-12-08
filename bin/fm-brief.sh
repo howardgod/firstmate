@@ -98,14 +98,15 @@
 # authority and records it in the task record, and bin/fm-promote.sh honors it
 # the same way. Ship-only: a scout publishes nothing and a charter is not a
 # delivery contract.
-# --require-verdict scaffolds a ship whose PR firstmate registers as ready only
+# --require-verdict scaffolds a ship whose ready report firstmate accepts only
 # after the home's configured verdict check passes for it (bin/fm-pr-check.sh
-# owns the gate). It appends an "# Independent verdict" section carrying the
-# fixed line "Verdict requirement: required", which bin/fm-spawn.sh requires to
-# agree with its own --require-verdict, and tells the worker where a passing
-# verdict for the PR's current patch must exist. Ship-only, and refused on
-# local-only, which opens no PR, and with --forge external, whose review never
-# passes through PR registration.
+# owns the gate for a PR, bin/fm-verdict-check.sh for a local-only branch). It
+# appends an "# Independent verdict" section carrying the fixed line
+# "Verdict requirement: required", which bin/fm-spawn.sh requires to agree with
+# its own --require-verdict, names the exact verdict folder
+# <data>/<task-id>/verdicts, and tells the worker where a passing verdict for
+# its current patch must exist. Ship-only, and refused with --forge external,
+# whose review never passes through the registration that runs the check.
 # --project <dir> is the task's project directory, used to detect when a ship
 # brief would publish to firstmate's own repository: for such a task this
 # scaffold refuses a publishing mode that the home's role or recorded consent
@@ -377,9 +378,6 @@ if [ "$KIND" != ship ]; then
     echo "error: --require-verdict applies only to ship briefs; a scout and a secondmate open no PR of their own" >&2
     exit 1
   }
-elif [ "$REQUIRE_VERDICT" -eq 1 ] && [ "$MODE" = local-only ]; then
-  echo "error: --require-verdict needs a PR to check, and local-only opens none; drop it or choose a PR delivery mode" >&2
-  exit 1
 elif [ "$REQUIRE_VERDICT" -eq 1 ] && [ "$FORGE" = external ]; then
   echo "error: --require-verdict is refused with --forge external, whose review never passes through the PR registration that runs the verdict check" >&2
   exit 1
@@ -798,13 +796,24 @@ RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exi
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT") || exit 1
 VERDICT_SECTION=
 if [ "$REQUIRE_VERDICT" -eq 1 ]; then
+  if [ "$MODE" = local-only ]; then
+    VERDICT_SUBJECT="your ready branch"
+    VERDICT_WHERE="\`$DATA/$ID/verdicts/no-pr/\`, the folder for a verdict made with no PR"
+    VERDICT_REVISION="Your done report pins the head it names, so get a passing verdict for your final head before you report done; once that done is accepted, a revised head needs a new task, not another done."
+  else
+    VERDICT_SUBJECT="your PR"
+    VERDICT_WHERE="\`$DATA/$ID/verdicts/<pr-number>/\`, where <pr-number> is the number in your PR URL"
+    VERDICT_REVISION="Any change to the patch after its verdict needs a new passing verdict before you report done again."
+  fi
   VERDICT_SECTION="
 
 # Independent verdict
 Verdict requirement: required
-Firstmate accepts your PR as ready only once a passing verdict for the PR's current patch exists under \`$DATA/$ID/verdicts/<pr-number>/\`, where <pr-number> is the number in your PR URL.
-When firstmate registers your ready report it runs this home's verdict check on that PR; until the check passes, your task reads blocked with the check's reason and is not reported ready.
-Any change to the PR's patch after its verdict needs a new passing verdict before you report done again."
+Verdict folder: $DATA/$ID/verdicts
+Save every verdict for this task in that exact folder; firstmate's check reads nowhere else.
+Firstmate accepts $VERDICT_SUBJECT as ready only once a passing verdict for its current patch exists under $VERDICT_WHERE.
+When firstmate registers your ready report it runs this home's verdict check on it; until the check passes, your task reads blocked with the check's reason and is not reported ready.
+$VERDICT_REVISION"
 fi
 
 cat > "$BRIEF" <<EOF

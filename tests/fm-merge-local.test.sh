@@ -308,7 +308,179 @@ SH
   pass 'two approved tasks with the same tree cannot roll back a successful landing'
 }
 
+# A local-only task spawned with --require-verdict: its accepted ready head
+# reads pending until bin/fm-verdict-check.sh passes for it, the configured
+# check receives the no-PR argument shape, a refusal keeps the check's reason,
+# and the landing runs the check again itself and lands only on a pass.
+test_verdict_required_landing() {
+  local out rc reason
+  make_case verdict
+  printf 'require_verdict=1\n' >> "$META"
+  cat > "$CASE/verdict-check" <<SH
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$CASE/verdict.log"
+code=\$(cat "$CASE/verdict-exit")
+[ "\$code" = 0 ] || echo 'no verdict for current patch' >&2
+exit "\$code"
+SH
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  verdict_check() {
+    FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task
+  }
+  printf '3\n' > "$CASE/verdict-exit"
+
+  out=$(verdict_check 2>&1) && fail "a verdict check ran before the done report was accepted: $out"
+  case "$out" in *'has no accepted ready head yet'*) ;; *) fail "the early check did not say the head is not yet accepted: $out" ;; esac
+  record_done || fail 'done head was not accepted'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) || fail 'an unchecked ready head did not read pending'
+  [ "$reason" = 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh local-task' ] \
+    || fail "the pending reason did not name the command to run: $reason"
+
+  rc=0
+  out=$(verdict_check 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a failing verdict check passed: $out"
+  [ "$out" = "error: verdict check refused fm/local-task@$X: no verdict for current patch" ] \
+    || fail "the refusal did not lead with the check's reason: $out"
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) || fail 'a refused ready head did not read pending'
+  [ "$reason" = "verdict check refused fm/local-task@$X: no verdict for current patch" ] \
+    || fail "the pending reading did not carry the refusal: $reason"
+  assert_refused
+  out=$(land 2>&1) || true
+  case "$out" in *"verdict check refused fm/local-task@$X: no verdict for current patch"*) ;; *) fail "the landing refusal did not carry the check's reason: $out" ;; esac
+
+  printf '0\n' > "$CASE/verdict-exit"
+  out=$(verdict_check 2>&1) || fail "a passing verdict check refused: $out"
+  [ "$(tail -1 "$CASE/verdict.log")" = "$WT no-pr $HOME_DIR/data/local-task/verdicts $BASE $X" ] \
+    || fail "the check was not called with the worktree, no-pr, the task's verdict folder, the base and the head: $(tail -1 "$CASE/verdict.log")"
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a passed ready head still read pending'
+  : > "$CASE/verdict.log"
+  land >/dev/null || fail 'a head whose check passes did not land'
+  [ "$(cat "$CASE/verdict.log")" = "$WT no-pr $HOME_DIR/data/local-task/verdicts $BASE $X" ] \
+    || fail "the landing did not run the check itself on the base and the head: $(cat "$CASE/verdict.log")"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'landing did not use the checked head'
+  pass 'a verdict-required local-only head reads pending until the check passes, keeps a refusal reason, and the landing reruns the check before it lands'
+}
+
+# The landing trusts no recorded pass: when the check refuses at landing time,
+# even with a pass recorded (as an older, overlapping check can leave one), the
+# head does not land; the landing checks the base it lands on, refuses if that
+# base moves while its check runs, and refuses a base it cannot resolve.
+test_landing_trusts_only_its_own_check() {
+  local out reason default y
+  make_case verdict-base
+  printf 'require_verdict=1\n' >> "$META"
+  cat > "$CASE/verdict-check" <<SH
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$CASE/verdict.log"
+[ ! -e "$CASE/advance-base" ] || { git -C "$PROJ" merge -q --ff-only "$X" && rm -f "$CASE/advance-base"; }
+[ ! -e "$CASE/refuse" ] || { echo 'latest verdict is FAIL' >&2; exit 3; }
+SH
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  verdict_check() {
+    FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task
+  }
+  printf 'approved Y\n' > "$WT/approved.txt"
+  git -C "$WT" commit -q -am Y
+  y=$(git -C "$WT" rev-parse HEAD)
+  record_done || fail 'done head was not accepted'
+  out=$(verdict_check 2>&1) || fail "a passing verdict check refused: $out"
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a passed ready head still read pending'
+
+  : > "$CASE/refuse"
+  out=$(land 2>&1) && fail "a head landed although its latest verdict check refused: $out"
+  case "$out" in *'latest verdict is FAIL'*) ;; *) fail "the landing refusal did not carry the check's reason: $out" ;; esac
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'a refused landing moved the branch'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'a head still read ready after the landing check refused it'
+  [ "$reason" = "verdict check refused fm/local-task@$y: latest verdict is FAIL" ] \
+    || fail "the pending reading did not carry the landing's refusal: $reason"
+  rm -f "$CASE/refuse"
+
+  : > "$CASE/advance-base"
+  default=$(git -C "$PROJ" symbolic-ref --short HEAD)
+  out=$(land 2>&1) && fail "a head landed on a base that moved while its check ran: $out"
+  case "$out" in *"$default moved while the verdict check for task local-task ran"*) ;; *) fail "the moved-base refusal did not say the base moved: $out" ;; esac
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'the moved-base refusal moved the branch'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'a pass made on the old base still read as passed after the base moved'
+  [ "$reason" = 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh local-task' ] \
+    || fail "the moved-base reading did not name the command to run: $reason"
+
+  git -C "$PROJ" branch -q -m "$default" trunk-renamed
+  out=$(verdict_check 2>&1) && fail "a check with no resolvable base passed: $out"
+  case "$out" in *'cannot be resolved for the verdict check'*) ;; *) fail "the unresolvable-base refusal did not say why: $out" ;; esac
+  git -C "$PROJ" branch -q -m trunk-renamed "$default"
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'an earlier pass stood after a rerun was refused'
+  case "$reason" in 'verdict check refused '*'cannot be resolved for the verdict check') ;; *) fail "the pending reading did not carry the refused rerun: $reason" ;; esac
+
+  : > "$CASE/verdict.log"
+  land >/dev/null || fail 'a head whose check passes on the moved base did not land'
+  [ "$(cat "$CASE/verdict.log")" = "$WT no-pr $HOME_DIR/data/local-task/verdicts $X $y" ] \
+    || fail "the landing did not check the head against the moved base: $(cat "$CASE/verdict.log")"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$y" ] || fail 'landing did not use the checked head'
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a landed head read as needing another verdict check'
+  pass 'a landing ignores a recorded pass, lands only when its own check passes on the base it lands on, and a landed head stays passed'
+}
+
+# A done report with no new commit pins the base tip itself; that head is not
+# "already landed" until a check has passed for it.
+test_unchecked_head_on_the_base_tip_is_not_ready() {
+  local reason
+  make_case verdict-no-commit
+  git -C "$WT" reset -q --hard "$BASE"
+  printf 'require_verdict=1\n' >> "$META"
+  record_done || fail 'done head was not accepted'
+  [ "$(fm_dod_local_done_head "$META")" = "$BASE" ] || fail 'the fixture did not pin the base tip'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'a head on the base tip read ready with no verdict check ever passed'
+  [ "$reason" = 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh local-task' ] \
+    || fail "the pending reason did not name the command to run: $reason"
+  pass 'a done head already on the base tip still needs a passing verdict check before it reads ready'
+}
+
+# A relative data folder would let a check that runs from the task worktree
+# read a folder the worker controls, so the check and the landing refuse it
+# before the command runs.
+test_relative_verdict_folder_is_refused() {
+  local out
+  make_case verdict-relative
+  printf 'require_verdict=1\n' >> "$META"
+  printf '#!/bin/sh\nprintf ran >> "%s"\n' "$CASE/verdict.log" > "$CASE/verdict-check"
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  record_done || fail 'done head was not accepted'
+  out=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" FM_DATA_OVERRIDE=data FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    bash "$ROOT/bin/fm-verdict-check.sh" local-task 2>&1) && fail "a check with a relative verdict folder passed: $out"
+  case "$out" in *"verdict folder 'data/local-task/verdicts' is not absolute; set FM_DATA_OVERRIDE"*) ;; *) fail "the check refusal did not name the relative folder and the variable: $out" ;; esac
+  out=$(cd "$HOME_DIR" && FM_ROOT_OVERRIDE="$HOME_DIR" FM_HOME="$HOME_DIR" FM_DATA_OVERRIDE=data FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    bash "$ROOT/bin/fm-merge-local.sh" local-task 2>&1) && fail "a landing with a relative verdict folder succeeded: $out"
+  case "$out" in *"is not absolute; set FM_DATA_OVERRIDE"*) ;; *) fail "the landing refusal did not name the variable: $out" ;; esac
+  [ ! -e "$CASE/verdict.log" ] || fail 'the check command ran with a relative verdict folder'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'the refused landing moved the branch'
+  pass 'a relative verdict folder is refused by the check and the landing before the command runs'
+}
+
+# A local-only task without the requirement is never checked: the command
+# refuses, and its landing is unchanged.
+test_unflagged_task_has_no_verdict_gate() {
+  local out
+  make_case verdict-unflagged
+  record_done || fail 'done head was not accepted'
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task 2>&1) \
+    && fail "an unflagged task ran a verdict check: $out"
+  case "$out" in *'was not spawned with --require-verdict'*) ;; *) fail "the refusal did not say why: $out" ;; esac
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'an unflagged ready head read pending'
+  land >/dev/null || fail 'an unflagged task did not land'
+  pass 'a local-only task without the requirement has no verdict gate'
+}
+
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
-  test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks
+  test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
+  test_verdict_required_landing test_landing_trusts_only_its_own_check \
+  test_unchecked_head_on_the_base_tip_is_not_ready test_relative_verdict_folder_is_refused \
+  test_unflagged_task_has_no_verdict_gate

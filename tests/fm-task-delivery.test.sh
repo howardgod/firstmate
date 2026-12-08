@@ -1738,9 +1738,21 @@ EOF
   brief="$home/data/verdict-a1/brief.md"
   fill_brief_subsections "$brief" "Ship it with a verdict." "Ship it."
   grep -qx 'Verdict requirement: required' "$brief" || fail "the brief did not record the verdict requirement"
-  assert_grep "only once a passing verdict for the PR's current patch exists under \`$home/data/verdict-a1/verdicts/<pr-number>/\`" \
+  grep -qxF "Verdict folder: $home/data/verdict-a1/verdicts" "$brief" || fail "the brief did not name the home's default verdict folder"
+  assert_grep "only once a passing verdict for its current patch exists under \`$home/data/verdict-a1/verdicts/<pr-number>/\`" \
     "$brief" "the brief did not tell the worker where its verdict must exist"
-  for args in "--scout --require-verdict" "--mode local-only --require-verdict" "--mode direct-PR --forge external --require-verdict"; do
+  assert_grep "needs a new passing verdict before you report done again" "$brief" \
+    "the PR brief did not tell the worker a changed patch needs a new verdict"
+  FM_HOME="$home" "$BRIEF" verdict-a4 proj --mode local-only --require-verdict >/dev/null \
+    || fail "a --require-verdict local-only brief should scaffold"
+  fill_brief_subsections "$home/data/verdict-a4/brief.md" "Land it with a verdict." "Land it."
+  assert_grep "only once a passing verdict for its current patch exists under \`$home/data/verdict-a4/verdicts/no-pr/\`" \
+    "$home/data/verdict-a4/brief.md" "the local-only brief did not tell the worker where its no-PR verdict must exist"
+  assert_grep "once that done is accepted, a revised head needs a new task, not another done" \
+    "$home/data/verdict-a4/brief.md" "the local-only brief did not say an accepted done pins its head"
+  assert_no_grep "before you report done again" "$home/data/verdict-a4/brief.md" \
+    "the local-only brief told the worker to report done again, which the pinned head refuses"
+  for args in "--scout --require-verdict" "--mode direct-PR --forge external --require-verdict"; do
     # shellcheck disable=SC2086 # The flags are a word list.
     out=$(FM_HOME="$home" "$BRIEF" verdict-r1 proj $args 2>&1)
     status=$?
@@ -1776,14 +1788,13 @@ EOF
   [ "$status" -ne 0 ] || fail "a scout spawn carrying --require-verdict was accepted"
   assert_contains "$out" "--require-verdict applies only to ship spawns" "the scout refusal did not name the flag"
   out=$(run_spawn "$home" "$fakebin" verdict-a4 "$proj" claude --mode local-only --yolo off --require-verdict)
-  status=$?
-  [ "$status" -ne 0 ] || fail "a local-only spawn carrying --require-verdict was accepted"
-  assert_contains "$out" "local-only opens none" "the local-only refusal did not say why"
+  assert_not_contains "$out" "verdict requirement mismatch" "a local-only --require-verdict spawn was refused over its requirement: $out"
+  assert_not_contains "$out" "local-only opens none" "a local-only --require-verdict spawn was still refused: $out"
   out=$(run_spawn "$home" "$fakebin" verdict-a1 --relaunch --require-verdict)
   status=$?
   [ "$status" -ne 0 ] || fail "a relaunch carrying --require-verdict was accepted"
   assert_contains "$out" "--relaunch reuses the task's recorded verdict requirement" "the relaunch refusal did not name the flag"
-  pass "fm-brief and fm-spawn: --require-verdict is announced to the worker, needs a configured check, and must agree between brief and spawn"
+  pass "fm-brief and fm-spawn: --require-verdict is announced to the worker with its exact folder, for PR and local-only ships, needs a configured check, and must agree between brief and spawn"
 }
 
 # The registered ship-branch prefix exists so a third-party project's branches and
