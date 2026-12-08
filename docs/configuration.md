@@ -985,7 +985,7 @@ The command runs with one of two argument shapes:
 | A PR | `bin/fm-pr-check.sh`, before it records the PR | `<task worktree> <pr-number> <verdict folder>` |
 | A `local-only` ready branch | `bin/fm-verdict-check.sh <task-id>`, after the task's done report is accepted, and `bin/fm-merge-local.sh` before it lands the branch | `<task worktree> no-pr <verdict folder> <base commit> <head commit>` |
 
-For a ready branch, `<head commit>` is the head the done report latched, which `bin/fm-merge-local.sh` would land, and `<base commit>` is the current tip of the branch it lands on; the literal `no-pr` stands where a PR number would be.
+For a ready branch, `<head commit>` is the head the done report latched, or its re-record after a rebase (`bin/fm-rerecord-local-head.sh`), which `bin/fm-merge-local.sh` would land, and `<base commit>` is the current tip of the branch it lands on; the literal `no-pr` stands where a PR number would be.
 Exit 0 accepts the ready report: the PR is registered as usual, or the branch head is recorded as passed on that base commit.
 Any other exit, or a run longer than 120 seconds, refuses and reports the first non-blank line the command wrote to stderr as the reason.
 Until a check passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.

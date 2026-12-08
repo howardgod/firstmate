@@ -3,7 +3,8 @@
 # local-only counterpart of the verdict gate bin/fm-pr-check.sh applies when it
 # registers a PR. Only a task spawned with --require-verdict qualifies, and only
 # once its done report has been accepted, which latches local_done_head= in its
-# task metadata (bin/fm-dod-lib.sh). The check runs through fm_verdict_run
+# task metadata (bin/fm-dod-lib.sh; bin/fm-rerecord-local-head.sh re-records it
+# after a rebase). The check runs through fm_verdict_run
 # (bin/fm-verdict-lib.sh) as
 #   <command> <task worktree> no-pr <verdict folder> <base commit> <head commit>
 # where <base commit> is the current tip of the branch bin/fm-merge-local.sh
