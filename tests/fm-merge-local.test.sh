@@ -477,10 +477,154 @@ test_unflagged_task_has_no_verdict_gate() {
   pass 'a local-only task without the requirement has no verdict gate'
 }
 
+rerecord() {  # <head>
+  FM_ROOT_OVERRIDE="$HOME_DIR" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
+    bash "$ROOT/bin/fm-rerecord-local-head.sh" local-task "$1"
+}
+
+# Advance local main with a real change, then rebase the worker branch onto it.
+# Sets BASE to the new main tip and X2 to the rebased head.
+move_main_and_rebase() {
+  printf 'main moved\n' > "$PROJ/moved.txt"
+  git -C "$PROJ" add moved.txt
+  git -C "$PROJ" commit -q -m M
+  BASE=$(git -C "$PROJ" rev-parse HEAD)
+  git -C "$WT" rebase -q main
+  X2=$(git -C "$WT" rev-parse HEAD)
+  [ "$X2" != "$X" ] || fail 'rebase fixture did not produce a new head'
+}
+
+# A done head latched before main moved: the rebased head refuses until
+# firstmate re-records it, a second done never re-records it, and after the
+# re-record exactly that head lands, with the re-record logged in the metadata.
+test_rebased_head_lands_after_rerecord() {
+  local out
+  make_case rebased
+  record_done || fail 'done head was not accepted'
+  move_main_and_rebase
+  assert_refused
+  out=$(record_done 2>&1) && fail 'a second done report re-recorded the rebased head'
+  assert_contains "$out" 'a rebased head is re-recorded with bin/fm-rerecord-local-head.sh' 'the second-done refusal did not name the re-record path'
+  assert_equals "$X" "$(fm_dod_local_done_head "$META")" 'a second done changed the recorded head'
+  assert_no_regex '^local_done_rerecord=' "$META" 'a second done logged a re-record'
+
+  out=$(rerecord "$X2" 2>&1) || fail "re-recording the rebased head refused: $out"
+  assert_equals "$X2" "$(fm_dod_local_done_head "$META")" 'the re-record did not replace the recorded head'
+  grep -Eq "^local_done_rerecord=[0-9]+ $X $X2\$" "$META" || fail "the re-record was not logged: $(cat "$META")"
+  out=$(rerecord "$X2" 2>&1) || fail "re-recording the same head again refused: $out"
+  assert_equals 1 "$(grep -c '^local_done_rerecord=' "$META")" 'repeating the same re-record logged it twice'
+
+  out=$(land 2>&1) || fail "the re-recorded head did not land: $out"
+  assert_equals "$X2" "$(git -C "$PROJ" rev-parse HEAD)" 'landing did not use the re-recorded head'
+  [ "$(cat "$PROJ/approved.txt")" = 'approved X' ] || fail 'landing did not update the checkout'
+  [ -z "$(git -C "$PROJ" status --porcelain)" ] || fail 'landing left a dirty checkout'
+  pass 'a rebased head refuses until re-recorded, a second done never re-records it, and the re-recorded head lands'
+}
+
+# Every re-record precondition refuses without changing the recorded head, and
+# a branch that moves after the re-record refuses at landing.
+test_rerecord_refusals() {
+  local out y amended
+  make_case rerecord-unlatched
+  out=$(rerecord "$X" 2>&1) && fail "a head was re-recorded with no accepted done: $out"
+  assert_contains "$out" 'no valid recorded done head' 'the unlatched refusal did not say why'
+  assert_no_regex '^local_done_head=' "$META" 'a re-record created a first head'
+
+  make_case rerecord-on-top
+  record_done || fail 'done head was not accepted'
+  git -C "$WT" commit -q --allow-empty -m Y
+  y=$(git -C "$WT" rev-parse HEAD)
+  out=$(rerecord "$y" 2>&1) && fail "a commit on top of the recorded head was re-recorded: $out"
+  assert_contains "$out" 'revised work, not a rebase' 'the on-top refusal did not say why'
+  assert_equals "$X" "$(fm_dod_local_done_head "$META")" 'the on-top refusal changed the recorded head'
+
+  make_case rerecord-not-tip
+  record_done || fail 'done head was not accepted'
+  move_main_and_rebase
+  out=$(rerecord "$BASE" 2>&1) && fail "a head that is not the branch tip was re-recorded: $out"
+  assert_contains "$out" "is at $X2, not $BASE" 'the not-tip refusal did not name the branch tip'
+  out=$(rerecord "${X2:0:12}" 2>&1) && fail "an abbreviated head was re-recorded: $out"
+  assert_equals "$X" "$(fm_dod_local_done_head "$META")" 'a refused re-record changed the recorded head'
+  rerecord "$X2" >/dev/null || fail 'the rebased head was not re-recorded'
+  git -C "$WT" commit -q --allow-empty -m Z
+  assert_refused
+
+  make_case rerecord-not-rebased
+  record_done || fail 'done head was not accepted'
+  printf 'main moved\n' > "$PROJ/moved.txt"
+  git -C "$PROJ" add moved.txt
+  git -C "$PROJ" commit -q -m M
+  BASE=$(git -C "$PROJ" rev-parse HEAD)
+  git -C "$WT" commit -q --amend -m X-amended
+  amended=$(git -C "$WT" rev-parse HEAD)
+  out=$(rerecord "$amended" 2>&1) && fail "a head that is not a fast-forward of main was re-recorded: $out"
+  assert_contains "$out" 'is not a fast-forward of the default branch tip' 'the not-rebased refusal did not say why'
+  assert_equals "$X" "$(fm_dod_local_done_head "$META")" 'the not-rebased refusal changed the recorded head'
+  pass 'a re-record refuses with no accepted done, on top of the recorded head, off the branch tip, abbreviated, or not rebased, and a later branch move still refuses'
+}
+
+# A re-record grants no approval: a task still held for the captain stays
+# refused after its head is re-recorded.
+test_rerecord_keeps_captain_hold() {
+  local out
+  make_case rerecord-held
+  record_done || fail 'done head was not accepted'
+  move_main_and_rebase
+  rerecord "$X2" >/dev/null || fail 'the rebased head was not re-recorded'
+  cp -R "$ROOT/bin" "$CASE/toolbin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$CASE/toolbin/fm-captain-hold.sh"
+  out=$(MERGE_SCRIPT="$CASE/toolbin/fm-merge-local.sh" land 2>&1) && fail "a held task landed after a re-record: $out"
+  assert_contains "$out" 'still held for the captain' 'the held refusal did not say why'
+  assert_equals "$BASE" "$(git -C "$PROJ" rev-parse HEAD)" 'the held refusal moved main'
+  pass 'a re-record leaves a captain hold in force'
+}
+
+# A --require-verdict task's pass on the old head does not carry over: the
+# re-record drops it, the new head reads pending, and the landing runs the
+# check on the new base and the new head and refuses when it refuses.
+test_rerecord_rechecks_verdict() {
+  local out reason
+  make_case rerecord-verdict
+  printf 'require_verdict=1\n' >> "$META"
+  cat > "$CASE/verdict-check" <<SH
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$CASE/verdict.log"
+code=\$(cat "$CASE/verdict-exit")
+[ "\$code" = 0 ] || echo 'no verdict for current patch' >&2
+exit "\$code"
+SH
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  printf '0\n' > "$CASE/verdict-exit"
+  record_done || fail 'done head was not accepted'
+  FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task >/dev/null \
+    || fail 'the verdict check on the old head did not pass'
+  move_main_and_rebase
+  rerecord "$X2" >/dev/null || fail 'the rebased head was not re-recorded'
+  assert_absent "$HOME_DIR/state/local-task.verdict-passed" 'the old head pass survived the re-record'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) || fail 'the re-recorded head read as already checked'
+  assert_equals 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh local-task' "$reason" 'the pending reason changed'
+
+  printf '3\n' > "$CASE/verdict-exit"
+  : > "$CASE/verdict.log"
+  out=$(land 2>&1) && fail "a re-recorded head landed although its check refused: $out"
+  assert_contains "$out" "verdict check refused fm/local-task@$X2: no verdict for current patch" 'the refusal did not name the new head'
+  assert_equals "$BASE" "$(git -C "$PROJ" rev-parse HEAD)" 'the refused landing moved main'
+
+  printf '0\n' > "$CASE/verdict-exit"
+  : > "$CASE/verdict.log"
+  out=$(land 2>&1) || fail "a re-recorded head whose check passes did not land: $out"
+  assert_equals "$WT no-pr $HOME_DIR/data/local-task/verdicts $BASE $X2" "$(cat "$CASE/verdict.log")" \
+    'the landing did not check the new base and the new head'
+  assert_equals "$X2" "$(git -C "$PROJ" rev-parse HEAD)" 'landing did not use the re-recorded head'
+  pass 'a re-record drops the old verdict pass and the landing checks the new head'
+}
+
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
   test_verdict_required_landing test_landing_trusts_only_its_own_check \
   test_unchecked_head_on_the_base_tip_is_not_ready test_relative_verdict_folder_is_refused \
-  test_unflagged_task_has_no_verdict_gate
+  test_unflagged_task_has_no_verdict_gate test_rebased_head_lands_after_rerecord \
+  test_rerecord_refusals test_rerecord_keeps_captain_hold test_rerecord_rechecks_verdict
