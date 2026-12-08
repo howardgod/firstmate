@@ -977,8 +977,9 @@ The flag is a home-local preference and is not inherited by secondmate homes; [`
 The optional local, gitignored `config/verdict-check` file names the command that decides whether a task spawned with `--require-verdict` may have its ready report accepted.
 Its first line is the command: an absolute path, optionally followed by fixed arguments, split on whitespace with no shell quoting or expansion.
 Each task has one verdict folder, which the worker is told and the check reads: the task's [launch preset](#preset-file)'s `verdict_dir` when it declares one, otherwise `<data>/<task-id>/verdicts`, where `<data>` is this home's `data/` directory.
-`bin/fm-brief.sh --require-verdict` writes the folder into the brief as a fixed `Verdict folder: <folder>` line, taking it from the preset named with `--launch-preset <name>`.
-`bin/fm-spawn.sh` refuses a brief whose folder differs from the one it resolves, records the folder as `verdict_dir=` in the task metadata, and a relaunch reuses that record unchanged; a task recorded before `verdict_dir=` existed reads `<data>/<task-id>/verdicts`.
+`bin/fm-brief.sh --require-verdict` writes the folder into the brief's verdict section as a fixed `Verdict folder: <folder>` line, taking it from the preset named with `--launch-preset <name>`.
+`bin/fm-spawn.sh` refuses a brief whose verdict section names a folder other than the one it resolves, records the folder as `verdict_dir=` in the task metadata, and a relaunch reuses that record unchanged and refuses a brief naming another folder; a task recorded before `verdict_dir=` existed reads `<data>/<task-id>/verdicts`.
+A Claude worker whose folder lies outside `<data>/<task-id>/` is also granted that folder.
 
 The command runs with one of two argument shapes:
 
@@ -988,10 +989,10 @@ The command runs with one of two argument shapes:
 | A `local-only` ready branch | `bin/fm-verdict-check.sh <task-id>`, after the task's done report is accepted | `<task worktree> no-pr <verdict folder> <base commit> <head commit>` |
 
 For a ready branch, `<head commit>` is the head the done report latched, which `bin/fm-merge-local.sh` would land, and `<base commit>` is the current tip of the branch it lands on; the literal `no-pr` stands where a PR number would be.
-Exit 0 accepts the ready report: the PR is registered as usual, or the branch head is recorded as passed.
+Exit 0 accepts the ready report: the PR is registered as usual, or the branch head is recorded as passed on that base commit.
 Any other exit, or a run longer than 120 seconds, refuses and reports the first non-blank line the command wrote to stderr as the reason.
 Until a check passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.
-`bin/fm-merge-local.sh` refuses to land a `local-only` task with the requirement unless the check passed for that exact head.
+`bin/fm-merge-local.sh` refuses to land a `local-only` task with the requirement unless the check passed for that exact head on the branch's current tip, so the check runs again once that branch moves; each run first discards the previous pass.
 Firstmate stays generic: it never reads the verdict files itself, so what a passing verdict means is entirely the configured command's decision.
 Only tasks spawned with `--require-verdict` (scaffolded with `bin/fm-brief.sh --require-verdict`, recorded as `require_verdict=1` in the task metadata and kept by a relaunch) run the check; every other task is unaffected.
 A fresh ship launched with a preset that declares `verdict_dir` is refused without `--require-verdict`.

@@ -535,7 +535,7 @@ test_default_ignores_scouts() {
 # mandatory: the brief written from the preset and the spawn that resolves it
 # must agree, and a spawn without --require-verdict is refused.
 test_verdict_dir_reaches_brief_and_record() {
-  local id=lp-verdict-a1 out status brief want
+  local id=lp-verdict-a1 out status brief want seen
   make_case verdict "$id"
   write_preset "$HOME_DIR" vk '{"verdict_dir":"~/evidence/{task}/verdicts"}'
   printf '/usr/local/bin/verify-check\n' > "$HOME_DIR/config/verdict-check"
@@ -566,7 +566,37 @@ test_verdict_dir_reaches_brief_and_record() {
   expect_code 0 "$status" "a --require-verdict spawn on a preset with verdict_dir should launch"$'\n'"$out"
   assert_equals "verdict_dir=$want" "$(grep '^verdict_dir=' "$HOME_DIR/state/$id.meta")" "the task record did not keep the resolved folder"
   grep -qx 'require_verdict=1' "$HOME_DIR/state/$id.meta" || fail "the task record did not keep the requirement"
-  pass "verdict_dir: the brief and the task record carry the preset's folder for this task, and the preset makes the requirement mandatory"
+  seen=$(run_launch "$FAKEBIN_DIR" "$(cat "$LAUNCH_LOG")") || fail "the emitted launch failed to run"$'\n'"$seen"
+  arg_after "$seen" --add-dir | grep -qxF "$want" \
+    || fail "the worker was not granted the preset's verdict folder: $(arg_after "$seen" --add-dir)"
+  pass "verdict_dir: the brief, the task record and the worker's directory grant carry the preset's folder for this task, and the preset makes the requirement mandatory"
+}
+
+# A local-only ship on a preset with verdict_dir spawns with the requirement
+# and the preset's folder recorded, and a line shaped like the folder line but
+# quoted in the task text is not read as the brief's folder.
+test_verdict_dir_local_only_spawn() {
+  local id=lp-verdict-l1 out status brief want
+  make_case verdict-local "$id"
+  write_preset "$HOME_DIR" vk '{"verdict_dir":"~/evidence/{task}/verdicts"}'
+  printf '/usr/local/bin/verify-check\n' > "$HOME_DIR/config/verdict-check"
+  want="$HOME_DIR/user-home/evidence/$id/verdicts"
+  brief="$HOME_DIR/data/$id/brief.md"
+  rm -f "$brief"
+  HOME="$HOME_DIR/user-home" FM_HOME="$HOME_DIR" FM_CONFIG_OVERRIDE="$HOME_DIR/config" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    "$ROOT/bin/fm-brief.sh" "$id" project --mode local-only --require-verdict --launch-preset vk >/dev/null \
+    || fail "a local-only --require-verdict --launch-preset brief should scaffold"
+  awk '/[{]TASK[}]/ { print "Ship it."; print "Verdict folder: /quoted/example"; next } { gsub(/[{]FIRSTMATE_SPEC[}]/, "Ship it."); print }' \
+    "$brief" > "$brief.new" && mv "$brief.new" "$brief"
+  assert_grep "exists under \`$want/no-pr/\`" "$brief" "the local-only brief did not name the preset folder's no-PR verdict location"
+
+  out=$(run_case_spawn "$id" "$PROJ_DIR" --mode local-only --yolo off --harness claude --launch-preset vk --require-verdict)
+  status=$?
+  expect_code 0 "$status" "a local-only --require-verdict spawn on a preset with verdict_dir should launch"$'\n'"$out"
+  grep -qx 'mode=local-only' "$HOME_DIR/state/$id.meta" || fail "the task record did not keep the local-only mode"
+  grep -qx 'require_verdict=1' "$HOME_DIR/state/$id.meta" || fail "the local-only task record did not keep the requirement"
+  assert_equals "verdict_dir=$want" "$(grep '^verdict_dir=' "$HOME_DIR/state/$id.meta")" "the local-only task record did not keep the preset's folder"
+  pass "verdict_dir: a local-only ship spawns with the requirement and the preset's folder recorded, and a quoted folder line elsewhere in the brief is ignored"
 }
 
 # The project default preset is applied without any preset flag, so a ship of
@@ -603,7 +633,7 @@ test_verdict_dir_brief_must_match_the_preset() {
   out=$(run_case_spawn "$id" "$PROJ_DIR" --mode direct-PR --yolo off --harness claude --launch-preset vk --require-verdict)
   status=$?
   [ "$status" -ne 0 ] || fail "a spawn whose brief names the default folder launched on a preset with verdict_dir"$'\n'"$out"
-  assert_contains "$out" "the brief names $HOME_DIR/data/$id/verdicts but this spawn's verdict check reads /srv/evidence/$id/verdicts (launch preset vk's verdict_dir)" \
+  assert_contains "$out" "the brief's verdict section names $HOME_DIR/data/$id/verdicts but this spawn's verdict check reads /srv/evidence/$id/verdicts (launch preset vk's verdict_dir)" \
     "the mismatch refusal did not name both folders"
   assert_contains "$out" "re-scaffold the brief with bin/fm-brief.sh --require-verdict --launch-preset vk" "the mismatch refusal did not give the remedy"
   [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the mismatched spawn still recorded a task"
@@ -835,24 +865,39 @@ test_relaunch_refuses_dropping_a_default_project_preset() {
 # verdict_dir changes, and a task spawned before the preset declared one keeps
 # relaunching without the requirement it never had.
 test_relaunch_keeps_the_verdict_folder() {
-  local id=lp-verdict-r1 out status
+  local id=lp-verdict-r1 out status old
   make_relaunch_case verdict-relaunch "$id"
-  printf 'require_verdict=1\nverdict_dir=/srv/old/%s/verdicts\n' "$id" >> "$HOME_DIR/state/$id.meta"
-  write_preset "$HOME_DIR" kit '{"verdict_dir":"/srv/new/{task}/verdicts"}'
+  old="$CASE_DIR/old/$id/verdicts"
+  printf 'require_verdict=1\nverdict_dir=%s\n' "$old" >> "$HOME_DIR/state/$id.meta"
+  printf '\n# Independent verdict\nVerdict requirement: required\nVerdict folder: %s\n' "$old" >> "$HOME_DIR/data/$id/brief.md"
+  write_preset "$HOME_DIR" kit "{\"verdict_dir\":\"$CASE_DIR/new/{task}/verdicts\"}"
   out=$(run_relaunch "$id")
   status=$?
   expect_code 0 "$status" "a relaunch of a verdict task should succeed"$'\n'"$out"
-  assert_equals "verdict_dir=/srv/old/$id/verdicts" "$(grep '^verdict_dir=' "$HOME_DIR/state/$id.meta")" \
+  assert_equals "verdict_dir=$old" "$(grep '^verdict_dir=' "$HOME_DIR/state/$id.meta")" \
     "the relaunch did not keep the recorded folder exactly once"
+
+  id=lp-verdict-r3
+  make_relaunch_case verdict-relaunch-moved "$id"
+  old="$CASE_DIR/old/$id/verdicts"
+  printf 'require_verdict=1\nverdict_dir=%s\n' "$old" >> "$HOME_DIR/state/$id.meta"
+  printf '\n# Independent verdict\nVerdict requirement: required\nVerdict folder: %s\n' "$CASE_DIR/new/$id/verdicts" >> "$HOME_DIR/data/$id/brief.md"
+  out=$(run_relaunch "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "a relaunch whose brief names a folder other than the recorded one was accepted"$'\n'"$out"
+  assert_contains "$out" "verdict folder mismatch for $id: the brief's verdict section names $CASE_DIR/new/$id/verdicts but this spawn's verdict check reads $old (the folder recorded when $id was spawned); restore the brief's Verdict folder line to $old" \
+    "the relaunch folder mismatch was not refused with both folders and the remedy"
+  assert_equals claude "$(cat "$CASE_DIR/fake/command")" "the running agent was stopped for a relaunch that had to be refused"
+  assert_equals "verdict_dir=$old" "$(grep '^verdict_dir=' "$HOME_DIR/state/$id.meta")" "the refused relaunch changed the recorded folder"
 
   id=lp-verdict-r2
   make_relaunch_case verdict-legacy "$id"
-  write_preset "$HOME_DIR" kit '{"verdict_dir":"/srv/new/{task}/verdicts"}'
+  write_preset "$HOME_DIR" kit "{\"verdict_dir\":\"$CASE_DIR/new/{task}/verdicts\"}"
   out=$(run_relaunch "$id")
   status=$?
   expect_code 0 "$status" "a relaunch of a task spawned before its preset declared verdict_dir should succeed"$'\n'"$out"
   assert_no_regex '^(require_verdict|verdict_dir)=' "$HOME_DIR/state/$id.meta" "a relaunch added a verdict requirement the task never had"
-  pass "relaunch: the recorded verdict folder is kept unchanged, and an older task is not newly gated by its preset"
+  pass "relaunch: the recorded verdict folder is kept unchanged, a brief naming another folder is refused before the running agent stops, and an older task is not newly gated by its preset"
 }
 
 test_relaunch_refuses_a_broken_preset_before_stopping() {
@@ -883,6 +928,7 @@ test_non_claude_ship_opts_out_on_no_mistakes
 test_default_refusals_before_launch
 test_default_ignores_scouts
 test_verdict_dir_reaches_brief_and_record
+test_verdict_dir_local_only_spawn
 test_verdict_dir_brief_must_match_the_preset
 test_verdict_dir_from_the_project_default
 test_gateway_launch_keeps_one_merged_settings

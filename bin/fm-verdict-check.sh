@@ -8,11 +8,13 @@
 #   <command> <task worktree> no-pr <verdict folder> <base commit> <head commit>
 # where <base commit> is the current tip of the branch bin/fm-merge-local.sh
 # lands on and <head commit> is local_done_head; docs/configuration.md
-# "Verdict check" owns that argument contract. A pass writes the head to
-# state/<id>.verdict-passed, which bin/fm-crew-state.sh needs before it reads
-# the done report as ready and bin/fm-merge-local.sh needs before it lands that
-# head; a refusal records state/<id>.verdict-refused with the check's reason.
-# Rerunning is safe: each run replaces the previous outcome.
+# "Verdict check" owns that argument contract. A pass writes the line
+# `<base commit> <head commit>` to state/<id>.verdict-passed, which
+# bin/fm-crew-state.sh needs before it reads the done report as ready and
+# bin/fm-merge-local.sh needs before it lands that head onto that base; once the
+# base branch moves the pass no longer applies and the check must run again. A
+# refusal records state/<id>.verdict-refused with the check's reason.
+# Rerunning is safe: each run first discards the previous pass.
 # Usage: fm-verdict-check.sh <task-id>
 set -eu
 
@@ -57,15 +59,12 @@ HEAD=$(fm_dod_local_done_head "$META") || {
 BRANCH=$(fm_dod_meta_value "$META" branch)
 SUBJECT="${BRANCH:-fm/$ID}@$HEAD"
 PROJ=$(fm_dod_meta_value "$META" project)
-if ! DEFAULT=$(fm_dod_local_default_branch "$PROJ") \
-  || ! BASE=$(git -C "$PROJ" rev-parse --verify --quiet "refs/heads/$DEFAULT^{commit}"); then
-  fm_verdict_refuse "$STATE" "$ID" "$SUBJECT" "the base branch of $PROJ cannot be resolved for the verdict check" || exit 1
-fi
-
 rm -f -- "$STATE/$ID.verdict-passed"
+BASE=$(fm_dod_local_base_commit "$PROJ") \
+  || fm_verdict_refuse "$STATE" "$ID" "$SUBJECT" "the base branch of $PROJ cannot be resolved for the verdict check" || exit 1
 fm_verdict_run "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" "$SUBJECT" \
   "$(fm_dod_meta_value "$META" worktree)" no-pr \
   "$(fm_verdict_dir "$META" "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID")" "$BASE" "$HEAD" || exit 1
 TMP=$(mktemp "$STATE/.verdict-passed.XXXXXX")
-{ printf '%s\n' "$HEAD" > "$TMP" && mv -f -- "$TMP" "$STATE/$ID.verdict-passed"; } || { rm -f -- "$TMP"; exit 1; }
+{ printf '%s %s\n' "$BASE" "$HEAD" > "$TMP" && mv -f -- "$TMP" "$STATE/$ID.verdict-passed"; } || { rm -f -- "$TMP"; exit 1; }
 echo "verdict check passed $SUBJECT"

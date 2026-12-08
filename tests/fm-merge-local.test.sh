@@ -360,6 +360,59 @@ SH
   pass 'a verdict-required local-only head reads pending until the check passes, keeps a refusal reason, and lands only after a pass'
 }
 
+# A verdict pass covers its head on the base it was checked against: once the
+# branch it lands on moves, even to an ancestor of the head, the pass no
+# longer lets it land until the check runs again, and a rerun that cannot
+# resolve the base discards the earlier pass rather than leaving it standing.
+test_verdict_pass_is_tied_to_its_base() {
+  local out reason default y
+  make_case verdict-base
+  printf 'require_verdict=1\n' >> "$META"
+  cat > "$CASE/verdict-check" <<SH
+#!/bin/sh
+printf '%s\\n' "\$*" >> "$CASE/verdict.log"
+SH
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  verdict_check() {
+    FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task
+  }
+  printf 'approved Y\n' > "$WT/approved.txt"
+  git -C "$WT" commit -q -am Y
+  y=$(git -C "$WT" rev-parse HEAD)
+  record_done || fail 'done head was not accepted'
+  out=$(verdict_check 2>&1) || fail "a passing verdict check refused: $out"
+  [ "$(tail -1 "$CASE/verdict.log")" = "$WT no-pr $HOME_DIR/data/local-task/verdicts $BASE $y" ] \
+    || fail "the first check did not run on the original base: $(tail -1 "$CASE/verdict.log")"
+
+  default=$(git -C "$PROJ" symbolic-ref --short HEAD)
+  git -C "$PROJ" merge -q --ff-only "$X"
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'a pass made on the old base still read as passed after the base moved'
+  [ "$reason" = 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh local-task' ] \
+    || fail "the moved-base reading did not name the command to run: $reason"
+  out=$(land 2>&1) && fail "a head landed on a base its verdict check never saw: $out"
+  case "$out" in *"no verdict check has passed for its ready head $y on the current $default tip $X"*) ;; *) fail "the moved-base refusal did not name the head and the new base: $out" ;; esac
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'the moved-base refusal moved the branch'
+
+  git -C "$PROJ" branch -q -m "$default" trunk-renamed
+  out=$(verdict_check 2>&1) && fail "a check with no resolvable base passed: $out"
+  case "$out" in *'cannot be resolved for the verdict check'*) ;; *) fail "the unresolvable-base refusal did not say why: $out" ;; esac
+  git -C "$PROJ" branch -q -m trunk-renamed "$default"
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'an earlier pass stood after a rerun was refused'
+  case "$reason" in 'verdict check refused '*'cannot be resolved for the verdict check') ;; *) fail "the pending reading did not carry the refused rerun: $reason" ;; esac
+  out=$(land 2>&1) && fail "a head landed after its rerun was refused: $out"
+
+  out=$(verdict_check 2>&1) || fail "a passing rerun refused: $out"
+  [ "$(tail -1 "$CASE/verdict.log")" = "$WT no-pr $HOME_DIR/data/local-task/verdicts $X $y" ] \
+    || fail "the rerun did not check the head against the moved base: $(tail -1 "$CASE/verdict.log")"
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a head rechecked on the current base still read pending'
+  land >/dev/null || fail 'a head rechecked on the current base did not land'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$y" ] || fail 'landing did not use the rechecked head'
+  pass 'a verdict pass lets a local-only head land only on the base it was checked against, and a refused rerun discards it'
+}
+
 # A local-only task without the requirement is never checked: the command
 # refuses, and its landing is unchanged.
 test_unflagged_task_has_no_verdict_gate() {
@@ -378,4 +431,4 @@ fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_d
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
-  test_verdict_required_landing test_unflagged_task_has_no_verdict_gate
+  test_verdict_required_landing test_verdict_pass_is_tied_to_its_base test_unflagged_task_has_no_verdict_gate

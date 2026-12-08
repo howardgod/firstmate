@@ -114,14 +114,6 @@ MERGE_HEAD=$(fm_dod_local_done_head "$META") || {
 PROJ=$(grep '^project=' "$META" | cut -d= -f2-)
 MODE=$(grep '^mode=' "$META" | cut -d= -f2- || true)
 [ "$MODE" = local-only ] || { echo "error: task $ID is mode=$MODE, not local-only; merge PR tasks with bin/fm-pr-merge.sh <id> <PR url> after approval" >&2; exit 1; }
-# A task spawned with --require-verdict lands only the head its verdict check
-# passed for (bin/fm-verdict-check.sh records it).
-if [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ] \
-  && [ "$(cat "$STATE/$ID.verdict-passed" 2>/dev/null)" != "$MERGE_HEAD" ]; then
-  echo "error: task $ID requires a verdict, and no verdict check has passed for its ready head $MERGE_HEAD; run bin/fm-verdict-check.sh $ID" >&2
-  exit 1
-fi
-
 BRANCH=$(grep '^branch=' "$META" | cut -d= -f2- || true)
 [ -n "$BRANCH" ] || BRANCH="fm/$ID"
 if ! git check-ref-format --branch "$BRANCH" >/dev/null 2>&1; then
@@ -155,6 +147,14 @@ before=$(git -C "$PROJ" rev-parse "$DEFAULT")
 if ! git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD"; then
   echo "REFUSED: $BRANCH is not a fast-forward of $DEFAULT (it has diverged)." >&2
   echo "Have the crewmate rebase $BRANCH onto $DEFAULT, then retry." >&2
+  exit 1
+fi
+# A task spawned with --require-verdict lands only the head its verdict check
+# passed for, onto the base it was checked against (bin/fm-verdict-check.sh
+# records both); the update-ref below refuses if the base moves after this.
+if [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ] \
+  && [ "$(cat "$STATE/$ID.verdict-passed" 2>/dev/null)" != "$before $MERGE_HEAD" ]; then
+  echo "error: task $ID requires a verdict, and no verdict check has passed for its ready head $MERGE_HEAD on the current $DEFAULT tip $before; run bin/fm-verdict-check.sh $ID" >&2
   exit 1
 fi
 

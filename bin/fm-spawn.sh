@@ -1066,6 +1066,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-launch-preset-lib.sh
 . "$SCRIPT_DIR/fm-launch-preset-lib.sh"
+# shellcheck source=bin/fm-verdict-lib.sh
+. "$SCRIPT_DIR/fm-verdict-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -2814,8 +2816,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)
-  [ "$(fm_meta_get "$RELAUNCH_META" require_verdict)" != 1 ] || REQUIRE_VERDICT=1
-  VERDICT_DIR=$(fm_meta_get "$RELAUNCH_META" verdict_dir)
+  if [ "$(fm_meta_get "$RELAUNCH_META" require_verdict)" = 1 ]; then
+    REQUIRE_VERDICT=1
+    VERDICT_DIR=$(fm_verdict_dir "$RELAUNCH_META" "$DATA" "$ID")
+  fi
   if [ "$KIND" = ship ]; then
     BRANCH=$(fm_meta_get "$RELAUNCH_META" branch)
     [ -n "$BRANCH" ] || BRANCH="fm/$ID"
@@ -4348,13 +4352,16 @@ rovo_config_override_flag() {
 # (real paths under the task's home). The state channel dirs are created
 # lazily by their first record, so they are made here: an --add-dir naming a
 # directory that does not exist at launch would leave the channel created
-# later outside the grant. The grant never covers the whole state/ (watcher
-# internals live there) or anything wider.
+# later outside the grant. A ship spawned with --require-verdict whose verdict
+# folder lies outside data/<id> (a launch preset's verdict_dir) is also
+# granted that folder, which is per task, so the worker can read what it saved
+# there. The grant never covers the whole state/ (watcher internals live
+# there) or anything wider.
 # claude_task_channel_dirs prints those directories, one per line, creating
 # them; claude_add_dirs_flag renders them as flags.
-claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
-  local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5
-  local state_real data_real root_real
+claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-id> [<verdict-dir>]
+  local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5 verdict_dir=${6:-}
+  local state_real data_real root_real verdict_real
   state_real=$(cd "$state_dir" && pwd -P) || return 1
   case "$kind" in
   secondmate)
@@ -4367,11 +4374,19 @@ claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-
     [ -d "$root_real/.agents/skills" ] || return 1
     mkdir -p "$state_real/operational-inbox" "$state_real/$id.inbox/handled" "$data_real/$id" || return 1
     printf '%s\n' "$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills"
+    if [ -n "$verdict_dir" ]; then
+      mkdir -p "$verdict_dir" || return 1
+      verdict_real=$(cd "$verdict_dir" && pwd -P) || return 1
+      case "$verdict_real/" in
+        "$data_real/$id/"*) ;;
+        *) printf '%s\n' "$verdict_real" ;;
+      esac
+    fi
     ;;
   esac
 }
 
-claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id> [<verdict-dir>]
   local dirs out='' d
   dirs=$(claude_task_channel_dirs "$@") || return 1
   while IFS= read -r d; do
@@ -4720,15 +4735,31 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       echo "error: verdict requirement mismatch for $ID: the brief $([ "$BRIEF_VERDICT" = 1 ] && echo records || echo lacks) 'Verdict requirement: required' but this spawn $([ "$REQUIRE_VERDICT" = 1 ] && echo passed || echo omitted) --require-verdict; correct the flag or re-scaffold the brief with bin/fm-brief.sh --require-verdict to match" >&2
       exit 1
     fi
-    # The worker saves its verdicts where the brief says; the gate reads the
-    # recorded folder, so the two must be the same path. A brief scaffolded
-    # before the folder line existed names the default folder in prose, so it
-    # is compared only when it names a folder or the preset declares one.
-    BRIEF_VERDICT_DIR=$(sed -n 's/^Verdict folder: //p' "$BRIEF" | head -n 1)
-    if [ "$REQUIRE_VERDICT" = 1 ] && { [ -n "$BRIEF_VERDICT_DIR" ] || [ -n "$PRESET_VERDICT_DIR" ]; } \
-      && [ "$BRIEF_VERDICT_DIR" != "$VERDICT_DIR" ]; then
-      echo "error: verdict folder mismatch for $ID: the brief names ${BRIEF_VERDICT_DIR:-no Verdict folder} but this spawn's verdict check reads $VERDICT_DIR ($([ -n "$PRESET_VERDICT_DIR" ] && echo "launch preset $LAUNCH_PRESET's verdict_dir" || echo "this home's default")); re-scaffold the brief with bin/fm-brief.sh --require-verdict$([ -z "$PRESET_VERDICT_DIR" ] || echo " --launch-preset $LAUNCH_PRESET")" >&2
-      exit 1
+  fi
+  # The worker saves its verdicts where the brief's verdict section says; the
+  # gate reads the recorded folder, so the two must be the same path. A brief
+  # scaffolded before the folder line existed names the default folder in
+  # prose, so a fresh spawn compares it only when it names a folder or the
+  # preset declares one; a relaunch keeps the recorded folder
+  # (bin/fm-verdict-lib.sh, which bin/fm-control.sh also asks before the
+  # running agent stops).
+  if [ "$KIND" = ship ] && [ "$REQUIRE_VERDICT" = 1 ]; then
+    if [ "$RELAUNCH" -eq 1 ]; then
+      fm_verdict_relaunch_brief_check "$BRIEF" "$VERDICT_DIR" "$ID" || exit 1
+    else
+      BRIEF_VERDICT_DIRS=$(fm_verdict_brief_dirs "$BRIEF" || true)
+      if { [ -n "$BRIEF_VERDICT_DIRS" ] || [ -n "$PRESET_VERDICT_DIR" ]; } \
+        && [ "$BRIEF_VERDICT_DIRS" != "$VERDICT_DIR" ]; then
+        if [ -n "$PRESET_VERDICT_DIR" ]; then
+          VERDICT_DIR_SOURCE="launch preset $LAUNCH_PRESET's verdict_dir"
+          VERDICT_DIR_REMEDY=" --launch-preset $LAUNCH_PRESET"
+        else
+          VERDICT_DIR_SOURCE="this home's default"
+          VERDICT_DIR_REMEDY=
+        fi
+        echo "error: verdict folder mismatch for $ID: the brief's verdict section names $(printf '%s\n' "${BRIEF_VERDICT_DIRS:-no Verdict folder}" | paste -sd ' ' -) but this spawn's verdict check reads $VERDICT_DIR ($VERDICT_DIR_SOURCE); re-scaffold the brief with bin/fm-brief.sh --require-verdict$VERDICT_DIR_REMEDY" >&2
+        exit 1
+      fi
     fi
   fi
   # Use the existing launch-brief overlay for every worker kind, including
@@ -6624,7 +6655,7 @@ claude*)
   # "Adding a new directory" dialog; register them there too. The spawn's own
   # store is left as it was.
   if [ -n "$LAUNCH_PRESET_CONFIG_DIR" ]; then
-    spawn_channel_dirs=$(claude_task_channel_dirs "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+    spawn_channel_dirs=$(claude_task_channel_dirs "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID" "$VERDICT_DIR") || {
       echo "error: could not resolve the task-channel directories for $ID's Claude trust registration; $(spawn_endpoint_hint)" >&2
       exit 1
     }
@@ -8097,7 +8128,7 @@ case "$LAUNCH" in
 esac
 case "$LAUNCH" in
 *__CLAUDEADDDIRS__*)
-  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
+  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID" "$VERDICT_DIR") || {
     echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
     exit 1
   }

@@ -1109,17 +1109,19 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # <state>/<id>.verdict-refused (bin/fm-verdict-lib.sh), or that the report has
 # not been through the check - for a PR task while no pr= is recorded
 # (bin/fm-pr-check.sh), for a local-only task while <state>/<id>.verdict-passed
-# does not name its local_done_head (bin/fm-verdict-check.sh). 1 for every
+# does not name its local_done_head on the current tip of the branch it lands
+# on (bin/fm-verdict-check.sh). 1 for every
 # other task, and for a flagged task whose check passed. Readers that report a
 # ready outcome (bin/fm-crew-state.sh, bin/fm-inactive-reconcile.sh) call this
 # so a flagged report is never read as ready before the gate passes.
 fm_dod_verdict_pending() {  # <meta> <state> <id>
-  local meta=$1 refused="$2/$3.verdict-refused" head
+  local meta=$1 refused="$2/$3.verdict-refused" head base
   [ "$(fm_dod_meta_value "$meta" kind)" != scout ] || return 1
   [ "$(fm_dod_meta_value "$meta" require_verdict)" = 1 ] || return 1
   if [ "$(fm_dod_meta_value "$meta" mode)" = local-only ]; then
     if head=$(fm_dod_local_done_head "$meta") \
-      && [ "$(cat "$2/$3.verdict-passed" 2>/dev/null)" = "$head" ]; then
+      && base=$(fm_dod_local_base_commit "$(fm_dod_meta_value "$meta" project)") \
+      && [ "$(cat "$2/$3.verdict-passed" 2>/dev/null)" = "$base $head" ]; then
       return 1
     fi
   elif [ ! -f "$refused" ]; then
@@ -1151,6 +1153,14 @@ fm_dod_local_default_branch() {  # <proj>
     fi
   done
   return 1
+}
+
+# The commit a local-only task's ready branch lands on: the tip of
+# fm_dod_local_default_branch in checkout <proj>. 1 when it does not resolve.
+fm_dod_local_base_commit() {  # <proj>
+  local branch
+  branch=$(fm_dod_local_default_branch "$1") || return 1
+  git -C "$1" rev-parse --verify --quiet "refs/heads/$branch^{commit}"
 }
 
 # 0 when <line> is not a ship done: to gate, when the task's meta records

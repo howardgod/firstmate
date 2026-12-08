@@ -5,7 +5,8 @@
 # contract: the config file, the command's arguments, and what a refusal does.
 # Sourced by bin/fm-pr-check.sh (a PR's ready report) and
 # bin/fm-verdict-check.sh (a local-only ready branch), after
-# bin/fm-timeout-lib.sh.
+# bin/fm-timeout-lib.sh, and by bin/fm-spawn.sh and bin/fm-control.sh for the
+# brief's verdict folder.
 #
 # <state>/<id>.verdict-refused holds url=<subject> and reason=<line> of the last
 # refusal; fm_dod_verdict_pending in bin/fm-dod-lib.sh reads it, and a pass
@@ -18,6 +19,32 @@ fm_verdict_dir() {
   local dir
   dir=$(grep '^verdict_dir=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-)
   printf '%s\n' "${dir:-$2/$3/verdicts}"
+}
+
+# fm_verdict_brief_dirs <brief>
+# Prints each folder the brief's verdict section names: the `Verdict folder:`
+# line bin/fm-brief.sh --require-verdict writes directly under the
+# `# Independent verdict` heading and its `Verdict requirement: required`
+# line, so a line of the same shape quoted elsewhere in the brief is not read.
+# Returns 1 when the brief names none.
+fm_verdict_brief_dirs() {
+  awk '
+    prev2 == "# Independent verdict" && prev1 == "Verdict requirement: required" && sub(/^Verdict folder: /, "") { print; n++ }
+    { prev2 = prev1; prev1 = $0 }
+    END { exit !n }
+  ' "$1"
+}
+
+# fm_verdict_relaunch_brief_check <brief> <verdict-dir> <id>
+# A relaunch keeps the folder its task recorded at spawn. Returns 1, with the
+# refusal on stderr, when <brief>'s verdict section names another folder; a
+# brief naming none (scaffolded before the folder line existed) passes.
+fm_verdict_relaunch_brief_check() {
+  local named
+  named=$(fm_verdict_brief_dirs "$1") || return 0
+  [ "$named" != "$2" ] || return 0
+  echo "error: verdict folder mismatch for $3: the brief's verdict section names $(printf '%s\n' "$named" | paste -sd ' ' -) but this spawn's verdict check reads $2 (the folder recorded when $3 was spawned); restore the brief's Verdict folder line to $2" >&2
+  return 1
 }
 
 # fm_verdict_refuse <state> <id> <subject> <reason>

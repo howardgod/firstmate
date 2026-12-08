@@ -1790,7 +1790,7 @@ EOF
   out=$(run_spawn "$home" "$fakebin" verdict-a1 "$proj" claude --mode direct-PR --yolo off --require-verdict)
   status=$?
   [ "$status" -ne 0 ] || fail "a spawn whose brief names another verdict folder was accepted"
-  assert_contains "$out" "verdict folder mismatch for verdict-a1: the brief names /elsewhere/verdicts but this spawn's verdict check reads $home/data/verdict-a1/verdicts" \
+  assert_contains "$out" "verdict folder mismatch for verdict-a1: the brief's verdict section names /elsewhere/verdicts but this spawn's verdict check reads $home/data/verdict-a1/verdicts" \
     "the folder mismatch was not refused with both folders named"
   assert_absent "$home/state/verdict-a1.meta" "the folder-mismatched spawn still recorded a task"
   out=$(run_spawn "$home" "$fakebin" verdict-a1 --relaunch --require-verdict)
