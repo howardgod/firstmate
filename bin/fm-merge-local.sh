@@ -90,7 +90,8 @@ MERGE_EXPECTED_HEAD=$(fm_dod_local_done_head "$META") || {
 # A task spawned with --require-verdict runs its verdict check here, on the
 # ready head and the current tip of the branch it lands on, before taking any
 # lock: the check may take up to 120s and the watcher waits on the control
-# lock. The landing reads no earlier pass, so only this run's verdict counts.
+# lock. The landing reads no earlier pass, so only this run's verdict counts;
+# a pass is recorded for readiness (bin/fm-dod-lib.sh fm_dod_verdict_pending).
 VERDICT_BASE=
 if [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ]; then
   VERDICT_PROJ=$(fm_dod_meta_value "$META" project)
@@ -101,6 +102,9 @@ if [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ]; then
   fm_verdict_run "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" "$VERDICT_SUBJECT" \
     "$(fm_dod_meta_value "$META" worktree)" no-pr \
     "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$ID/verdicts" "$VERDICT_BASE" "$MERGE_EXPECTED_HEAD" || exit 1
+  VERDICT_TMP=$(mktemp "$STATE/.verdict-passed.XXXXXX")
+  { printf '%s %s\n' "$VERDICT_BASE" "$MERGE_EXPECTED_HEAD" > "$VERDICT_TMP" && mv -f -- "$VERDICT_TMP" "$STATE/$ID.verdict-passed"; } \
+    || { rm -f -- "$VERDICT_TMP"; exit 1; }
 fi
 
 MERGE_CONTROL_LOCK=

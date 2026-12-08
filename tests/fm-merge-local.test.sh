@@ -392,6 +392,10 @@ SH
   out=$(land 2>&1) && fail "a head landed although its latest verdict check refused: $out"
   case "$out" in *'latest verdict is FAIL'*) ;; *) fail "the landing refusal did not carry the check's reason: $out" ;; esac
   [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'a refused landing moved the branch'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'a head still read ready after the landing check refused it'
+  [ "$reason" = "verdict check refused fm/local-task@$y: latest verdict is FAIL" ] \
+    || fail "the pending reading did not carry the landing's refusal: $reason"
   rm -f "$CASE/refuse"
 
   : > "$CASE/advance-base"
@@ -421,6 +425,22 @@ SH
   pass 'a landing ignores a recorded pass, lands only when its own check passes on the base it lands on, and a landed head stays passed'
 }
 
+# A done report with no new commit pins the base tip itself; that head is not
+# "already landed" until a check has passed for it.
+test_unchecked_head_on_the_base_tip_is_not_ready() {
+  local reason
+  make_case verdict-no-commit
+  git -C "$WT" reset -q --hard "$BASE"
+  printf 'require_verdict=1\n' >> "$META"
+  record_done || fail 'done head was not accepted'
+  [ "$(fm_dod_local_done_head "$META")" = "$BASE" ] || fail 'the fixture did not pin the base tip'
+  reason=$(fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task) \
+    || fail 'a head on the base tip read ready with no verdict check ever passed'
+  [ "$reason" = 'ready branch not yet through the verdict check; run bin/fm-verdict-check.sh local-task' ] \
+    || fail "the pending reason did not name the command to run: $reason"
+  pass 'a done head already on the base tip still needs a passing verdict check before it reads ready'
+}
+
 # A local-only task without the requirement is never checked: the command
 # refuses, and its landing is unchanged.
 test_unflagged_task_has_no_verdict_gate() {
@@ -440,4 +460,4 @@ fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_d
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
   test_verdict_required_landing test_landing_trusts_only_its_own_check \
-  test_unflagged_task_has_no_verdict_gate
+  test_unchecked_head_on_the_base_tip_is_not_ready test_unflagged_task_has_no_verdict_gate

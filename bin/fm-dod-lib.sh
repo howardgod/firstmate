@@ -1110,22 +1110,25 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # not been through the check - for a PR task while no pr= is recorded
 # (bin/fm-pr-check.sh), for a local-only task while <state>/<id>.verdict-passed
 # does not name its local_done_head on the current tip of the branch it lands
-# on (bin/fm-verdict-check.sh), unless that head has already landed there. 1
+# on (bin/fm-verdict-check.sh), unless that pass's head has already landed
+# there. A recorded refusal wins over a recorded pass, since every passing run
+# removes it. 1
 # for every other task, and for a flagged task whose check passed. Readers
 # that report a ready outcome (bin/fm-crew-state.sh,
 # bin/fm-inactive-reconcile.sh) call this so a flagged report is never read as
 # ready before the gate passes.
 fm_dod_verdict_pending() {  # <meta> <state> <id>
-  local meta=$1 refused="$2/$3.verdict-refused" head base proj
+  local meta=$1 refused="$2/$3.verdict-refused" head base passed proj
   [ "$(fm_dod_meta_value "$meta" kind)" != scout ] || return 1
   [ "$(fm_dod_meta_value "$meta" require_verdict)" = 1 ] || return 1
-  if [ "$(fm_dod_meta_value "$meta" mode)" = local-only ]; then
-    # Passed for this head on the current base, or already landed there.
+  if [ "$(fm_dod_meta_value "$meta" mode)" = local-only ] && [ ! -f "$refused" ]; then
+    # Passed for this head on the current base, or passed and already landed there.
     if head=$(fm_dod_local_done_head "$meta") \
       && proj=$(fm_dod_meta_value "$meta" project) \
       && base=$(fm_dod_local_base_commit "$proj") \
-      && { [ "$(cat "$2/$3.verdict-passed" 2>/dev/null)" = "$base $head" ] \
-        || git -C "$proj" merge-base --is-ancestor "$head" "$base" 2>/dev/null; }; then
+      && passed=$(cat "$2/$3.verdict-passed" 2>/dev/null) \
+      && { [ "$passed" = "$base $head" ] \
+        || { [ "${passed#* }" = "$head" ] && git -C "$proj" merge-base --is-ancestor "$head" "$base" 2>/dev/null; }; }; then
       return 1
     fi
   elif [ ! -f "$refused" ]; then
