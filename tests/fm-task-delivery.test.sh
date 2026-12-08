@@ -1741,11 +1741,17 @@ EOF
   grep -qxF "Verdict folder: $home/data/verdict-a1/verdicts" "$brief" || fail "the brief did not name the home's default verdict folder"
   assert_grep "only once a passing verdict for its current patch exists under \`$home/data/verdict-a1/verdicts/<pr-number>/\`" \
     "$brief" "the brief did not tell the worker where its verdict must exist"
+  assert_grep "needs a new passing verdict before you report done again" "$brief" \
+    "the PR brief did not tell the worker a changed patch needs a new verdict"
   FM_HOME="$home" "$BRIEF" verdict-a4 proj --mode local-only --require-verdict >/dev/null \
     || fail "a --require-verdict local-only brief should scaffold"
   fill_brief_subsections "$home/data/verdict-a4/brief.md" "Land it with a verdict." "Land it."
   assert_grep "only once a passing verdict for its current patch exists under \`$home/data/verdict-a4/verdicts/no-pr/\`" \
     "$home/data/verdict-a4/brief.md" "the local-only brief did not tell the worker where its no-PR verdict must exist"
+  assert_grep "once that done is accepted, a revised head needs a new task, not another done" \
+    "$home/data/verdict-a4/brief.md" "the local-only brief did not say an accepted done pins its head"
+  assert_no_grep "before you report done again" "$home/data/verdict-a4/brief.md" \
+    "the local-only brief told the worker to report done again, which the pinned head refuses"
   for args in "--scout --require-verdict" "--mode direct-PR --forge external --require-verdict"; do
     # shellcheck disable=SC2086 # The flags are a word list.
     out=$(FM_HOME="$home" "$BRIEF" verdict-r1 proj $args 2>&1)

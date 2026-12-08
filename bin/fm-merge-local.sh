@@ -20,9 +20,10 @@
 # docs/captain-hold-lifecycle.md owns the accepted merge-to-cleanup residual.
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
-# A task spawned with --require-verdict is refused unless its verdict check
-# passed for that exact head on the current tip of the branch it lands on
-# (bin/fm-verdict-check.sh).
+# A task spawned with --require-verdict runs this home's verdict check
+# (bin/fm-verdict-lib.sh) on that head and the current tip of the branch it
+# lands on, and lands only if that run passes and the tip has not moved; it
+# never trusts a pass recorded earlier by bin/fm-verdict-check.sh.
 # tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
 # Usage: fm-merge-local.sh <task-id>
 set -eu
@@ -59,6 +60,10 @@ META="$STATE/$ID.meta"
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-verdict-lib.sh
+. "$SCRIPT_DIR/fm-verdict-lib.sh"
 "$FM_ROOT/bin/fm-guard.sh" || true
 # Role partition: landing local-only work is MAIN-owned; the Pi supervision
 # branch reports readiness and never lands (contract: bin/fm-lease-lib.sh;
@@ -81,6 +86,22 @@ MERGE_EXPECTED_HEAD=$(fm_dod_local_done_head "$META") || {
   echo "error: missing or malformed local done head for task $ID; report readiness before approval" >&2
   exit 1
 }
+
+# A task spawned with --require-verdict runs its verdict check here, on the
+# ready head and the current tip of the branch it lands on, before taking any
+# lock: the check may take up to 120s and the watcher waits on the control
+# lock. The landing reads no earlier pass, so only this run's verdict counts.
+VERDICT_BASE=
+if [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ]; then
+  VERDICT_PROJ=$(fm_dod_meta_value "$META" project)
+  VERDICT_BRANCH=$(fm_dod_meta_value "$META" branch)
+  VERDICT_SUBJECT="${VERDICT_BRANCH:-fm/$ID}@$MERGE_EXPECTED_HEAD"
+  VERDICT_BASE=$(fm_dod_local_base_commit "$VERDICT_PROJ") \
+    || fm_verdict_refuse "$STATE" "$ID" "$VERDICT_SUBJECT" "the base branch of $VERDICT_PROJ cannot be resolved for the verdict check" || exit 1
+  fm_verdict_run "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" "$VERDICT_SUBJECT" \
+    "$(fm_dod_meta_value "$META" worktree)" no-pr \
+    "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$ID/verdicts" "$VERDICT_BASE" "$MERGE_EXPECTED_HEAD" || exit 1
+fi
 
 MERGE_CONTROL_LOCK=
 MERGE_META_LOCK=
@@ -150,12 +171,12 @@ if ! git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD"; then
   echo "Have the crewmate rebase $BRANCH onto $DEFAULT, then retry." >&2
   exit 1
 fi
-# A task spawned with --require-verdict lands only the head its verdict check
-# passed for, onto the base it was checked against (bin/fm-verdict-check.sh
-# records both); the update-ref below refuses if the base moves after this.
+# A task spawned with --require-verdict lands only onto the base its verdict
+# check above ran against; the head is already pinned to MERGE_EXPECTED_HEAD,
+# and the update-ref below refuses if the base moves after this.
 if [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ] \
-  && [ "$(cat "$STATE/$ID.verdict-passed" 2>/dev/null)" != "$before $MERGE_HEAD" ]; then
-  echo "error: task $ID requires a verdict, and no verdict check has passed for its ready head $MERGE_HEAD on the current $DEFAULT tip $before; run bin/fm-verdict-check.sh $ID" >&2
+  && [ "$VERDICT_BASE" != "$before" ]; then
+  echo "error: $DEFAULT moved while the verdict check for task $ID ran; retry the landing" >&2
   exit 1
 fi
 

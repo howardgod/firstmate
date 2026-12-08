@@ -3,9 +3,9 @@
 # a ship spawned with --require-verdict, and of the refusal record that run
 # uses. docs/configuration.md "Verdict check" owns the operator-facing
 # contract: the config file, the verdict folder, the command's arguments, and
-# what a refusal does. Sourced by bin/fm-pr-check.sh (a PR's ready report) and
-# bin/fm-verdict-check.sh (a local-only ready branch), after
-# bin/fm-timeout-lib.sh.
+# what a refusal does. Sourced by bin/fm-pr-check.sh (a PR's ready report),
+# bin/fm-verdict-check.sh (a local-only ready branch), and
+# bin/fm-merge-local.sh (that branch's landing), after bin/fm-timeout-lib.sh.
 #
 # <state>/<id>.verdict-refused holds url=<subject> and reason=<line> of the last
 # refusal; fm_dod_verdict_pending in bin/fm-dod-lib.sh reads it, and a pass

@@ -982,14 +982,14 @@ The command runs with one of two argument shapes:
 | Ready report | Run by | Arguments after `<command>` |
 | --- | --- | --- |
 | A PR | `bin/fm-pr-check.sh`, before it records the PR | `<task worktree> <pr-number> <verdict folder>` |
-| A `local-only` ready branch | `bin/fm-verdict-check.sh <task-id>`, after the task's done report is accepted | `<task worktree> no-pr <verdict folder> <base commit> <head commit>` |
+| A `local-only` ready branch | `bin/fm-verdict-check.sh <task-id>`, after the task's done report is accepted, and `bin/fm-merge-local.sh` before it lands the branch | `<task worktree> no-pr <verdict folder> <base commit> <head commit>` |
 
 For a ready branch, `<head commit>` is the head the done report latched, which `bin/fm-merge-local.sh` would land, and `<base commit>` is the current tip of the branch it lands on; the literal `no-pr` stands where a PR number would be.
 Exit 0 accepts the ready report: the PR is registered as usual, or the branch head is recorded as passed on that base commit.
 Any other exit, or a run longer than 120 seconds, refuses and reports the first non-blank line the command wrote to stderr as the reason.
 Until a check passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.
-`bin/fm-merge-local.sh` refuses to land a `local-only` task with the requirement unless the check passed for that exact head on the branch's current tip, so the check runs again once that branch moves.
-Each `bin/fm-verdict-check.sh` run first discards the previous pass; discarding and recording take the task's control lock, which the landing holds from reading the pass to moving the branch, and a pass is recorded only if the head and base it checked are still current.
+`bin/fm-merge-local.sh` never reads a recorded pass: before it lands a `local-only` task with the requirement it runs the check again on that head and the branch's current tip, and lands only if that run passes and the tip has not moved since, so a landing never lands a head whose latest check refused.
+The pass `bin/fm-verdict-check.sh` records is only the readiness signal; each run first discards the previous one.
 Firstmate stays generic: it never reads the verdict files itself, so what a passing verdict means is entirely the configured command's decision.
 Only tasks spawned with `--require-verdict` (scaffolded with `bin/fm-brief.sh --require-verdict`, recorded as `require_verdict=1` in the task metadata and kept by a relaunch) run the check; every other task is unaffected.
 The flag is refused on a `forge=external` project, whose ready reports never pass through the registration that runs the check.

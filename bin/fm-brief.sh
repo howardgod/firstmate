@@ -799,9 +799,11 @@ if [ "$REQUIRE_VERDICT" -eq 1 ]; then
   if [ "$MODE" = local-only ]; then
     VERDICT_SUBJECT="your ready branch"
     VERDICT_WHERE="\`$DATA/$ID/verdicts/no-pr/\`, the folder for a verdict made with no PR"
+    VERDICT_REVISION="Your done report pins the head it names, so get a passing verdict for your final head before you report done; once that done is accepted, a revised head needs a new task, not another done."
   else
     VERDICT_SUBJECT="your PR"
     VERDICT_WHERE="\`$DATA/$ID/verdicts/<pr-number>/\`, where <pr-number> is the number in your PR URL"
+    VERDICT_REVISION="Any change to the patch after its verdict needs a new passing verdict before you report done again."
   fi
   VERDICT_SECTION="
 
@@ -811,7 +813,7 @@ Verdict folder: $DATA/$ID/verdicts
 Save every verdict for this task in that exact folder; firstmate's check reads nowhere else.
 Firstmate accepts $VERDICT_SUBJECT as ready only once a passing verdict for its current patch exists under $VERDICT_WHERE.
 When firstmate registers your ready report it runs this home's verdict check on it; until the check passes, your task reads blocked with the check's reason and is not reported ready.
-Any change to the patch after its verdict needs a new passing verdict before you report done again."
+$VERDICT_REVISION"
 fi
 
 cat > "$BRIEF" <<EOF
