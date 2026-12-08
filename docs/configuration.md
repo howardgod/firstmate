@@ -976,11 +976,7 @@ The flag is a home-local preference and is not inherited by secondmate homes; [`
 
 The optional local, gitignored `config/verdict-check` file names the command that decides whether a task spawned with `--require-verdict` may have its ready report accepted.
 Its first line is the command: an absolute path, optionally followed by fixed arguments, split on whitespace with no shell quoting or expansion.
-Each task has one verdict folder, which the worker is told and the check reads: the task's [launch preset](#preset-file)'s `verdict_dir` when it declares one, otherwise `<data>/<task-id>/verdicts`, where `<data>` is this home's `data/` directory.
-`bin/fm-brief.sh --require-verdict` writes the folder into the brief's verdict section as a fixed `Verdict folder: <folder>` line, taking it from the preset named with `--launch-preset <name>`.
-`bin/fm-spawn.sh` refuses a brief whose verdict section names a folder other than the one it resolves, records the folder as `verdict_dir=` in the task metadata, and a relaunch reuses that record unchanged and refuses a brief naming another folder; a task recorded before `verdict_dir=` existed reads `<data>/<task-id>/verdicts`.
-A Claude worker whose folder lies outside `<data>/<task-id>/` is also granted that folder.
-
+Each task's verdict folder is `<data>/<task-id>/verdicts`, where `<data>` is this home's `data/` directory; `bin/fm-brief.sh --require-verdict` names that exact folder in the brief.
 The command runs with one of two argument shapes:
 
 | Ready report | Run by | Arguments after `<command>` |
@@ -992,10 +988,10 @@ For a ready branch, `<head commit>` is the head the done report latched, which `
 Exit 0 accepts the ready report: the PR is registered as usual, or the branch head is recorded as passed on that base commit.
 Any other exit, or a run longer than 120 seconds, refuses and reports the first non-blank line the command wrote to stderr as the reason.
 Until a check passes, `bin/fm-crew-state.sh` reads such a task's ready report as blocked, with the check's reason after a refusal, and a secondmate home does not report it upward as ready.
-`bin/fm-merge-local.sh` refuses to land a `local-only` task with the requirement unless the check passed for that exact head on the branch's current tip, so the check runs again once that branch moves; each run first discards the previous pass.
+`bin/fm-merge-local.sh` refuses to land a `local-only` task with the requirement unless the check passed for that exact head on the branch's current tip, so the check runs again once that branch moves.
+Each `bin/fm-verdict-check.sh` run first discards the previous pass; discarding and recording take the task's control lock, which the landing holds from reading the pass to moving the branch, and a pass is recorded only if the head and base it checked are still current.
 Firstmate stays generic: it never reads the verdict files itself, so what a passing verdict means is entirely the configured command's decision.
 Only tasks spawned with `--require-verdict` (scaffolded with `bin/fm-brief.sh --require-verdict`, recorded as `require_verdict=1` in the task metadata and kept by a relaunch) run the check; every other task is unaffected.
-A fresh ship launched with a preset that declares `verdict_dir` is refused without `--require-verdict`.
 The flag is refused on a `forge=external` project, whose ready reports never pass through the registration that runs the check.
 A `--require-verdict` spawn is refused when the file is missing or blank, and a check for such a task is refused the same way if the file has been removed since.
 The merge-time re-record in `bin/fm-pr-merge.sh` does not run the check.
@@ -1851,7 +1847,6 @@ The file holds one JSON object with these optional keys and no others.
 | `path_prepend` | array of absolute directories | Directories placed in front of the worker pane's own `PATH`. |
 | `settings_command` | array of strings | A command run at every launch whose standard output is one JSON object of Claude Code settings. |
 | `claude_config_dir` | absolute path of an existing directory | The Claude config directory the worker reads, set as its `CLAUDE_CONFIG_DIR`; firstmate also registers trust for the worker's local copy and for each task-channel directory it is granted with `--add-dir` in that directory's `.claude.json`. |
-| `verdict_dir` | string starting with `/` or `~/` that holds `{task}` | None: it names the folder where a ship launched with the preset saves its verdicts, and makes the [verdict check](#verdict-check-configverdict-check) mandatory for that ship. |
 
 ```json
 {
@@ -1863,8 +1858,6 @@ The file holds one JSON object with these optional keys and no others.
 ```
 
 No value is evaluated as shell text, so there is no variable or `~` expansion; write absolute paths.
-The one exception is `verdict_dir`, a per-task folder template: `{task}` becomes the task id and a leading `~/` becomes the launching home's `$HOME/`, nothing else is expanded, and a `.` or `..` segment is refused.
-A scout launched with such a preset is unaffected by it.
 `settings_command` is an argument list that `bin/fm-spawn.sh` runs directly, without a shell, in firstmate's own environment.
 Its first word is an absolute path to an executable file or a bare command name found on `PATH`.
 It runs again at every launch and relaunch, so a settings generator's current output always reaches the worker; for fixed settings, name a command that prints a file, such as `["cat", "/home/me/kit/settings.json"]`.

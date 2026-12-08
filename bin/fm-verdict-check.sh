@@ -14,7 +14,12 @@
 # bin/fm-merge-local.sh needs before it lands that head onto that base; once the
 # base branch moves the pass no longer applies and the check must run again. A
 # refusal records state/<id>.verdict-refused with the check's reason.
-# Rerunning is safe: each run first discards the previous pass.
+# Rerunning is safe: each run first discards the previous pass. Discarding and
+# recording take the task's control lock, which bin/fm-merge-local.sh holds
+# from reading the pass to landing, so a rerun never replaces a pass a landing
+# is acting on; the command itself runs without it, because the watcher also
+# waits on that lock, and a pass is recorded only if the head and base it
+# checked are still current.
 # Usage: fm-verdict-check.sh <task-id>
 set -eu
 
@@ -38,6 +43,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-verdict-lib.sh
 . "$SCRIPT_DIR/fm-verdict-lib.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
 
 if [ "$#" -ne 1 ] || ! fm_pr_task_id_valid "$1"; then
   echo "usage: fm-verdict-check.sh <task-id>" >&2
@@ -45,6 +52,17 @@ if [ "$#" -ne 1 ] || ! fm_pr_task_id_valid "$1"; then
 fi
 ID=$1
 META="$STATE/$ID.meta"
+CONTROL_LOCK="$STATE/.control-$ID.lock"
+CONTROL_LOCK_HELD=0
+take_control_lock() {
+  fm_lock_acquire_wait "$CONTROL_LOCK" || { echo "error: cannot take the control lock for $ID at $CONTROL_LOCK" >&2; exit 1; }
+  CONTROL_LOCK_HELD=1
+}
+drop_control_lock() {
+  [ "$CONTROL_LOCK_HELD" = 0 ] || fm_lock_release "$CONTROL_LOCK" || true
+  CONTROL_LOCK_HELD=0
+}
+trap drop_control_lock EXIT
 [ -f "$META" ] && [ ! -L "$META" ] || { echo "error: no task record for $ID at $META" >&2; exit 1; }
 [ "$(fm_dod_meta_value "$META" kind)" = ship ] || { echo "error: $ID is not a ship task" >&2; exit 1; }
 [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ] \
@@ -59,12 +77,20 @@ HEAD=$(fm_dod_local_done_head "$META") || {
 BRANCH=$(fm_dod_meta_value "$META" branch)
 SUBJECT="${BRANCH:-fm/$ID}@$HEAD"
 PROJ=$(fm_dod_meta_value "$META" project)
+take_control_lock
 rm -f -- "$STATE/$ID.verdict-passed"
+drop_control_lock
 BASE=$(fm_dod_local_base_commit "$PROJ") \
   || fm_verdict_refuse "$STATE" "$ID" "$SUBJECT" "the base branch of $PROJ cannot be resolved for the verdict check" || exit 1
 fm_verdict_run "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" "$SUBJECT" \
   "$(fm_dod_meta_value "$META" worktree)" no-pr \
-  "$(fm_verdict_dir "$META" "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID")" "$BASE" "$HEAD" || exit 1
+  "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$ID/verdicts" "$BASE" "$HEAD" || exit 1
+take_control_lock
+if [ "$(fm_dod_local_done_head "$META" 2>/dev/null)" != "$HEAD" ] \
+  || [ "$(fm_dod_local_base_commit "$PROJ" 2>/dev/null)" != "$BASE" ]; then
+  echo "error: $ID's ready head or base branch moved while its verdict check ran; run bin/fm-verdict-check.sh $ID again" >&2
+  exit 1
+fi
 TMP=$(mktemp "$STATE/.verdict-passed.XXXXXX")
 { printf '%s %s\n' "$BASE" "$HEAD" > "$TMP" && mv -f -- "$TMP" "$STATE/$ID.verdict-passed"; } || { rm -f -- "$TMP"; exit 1; }
 echo "verdict check passed $SUBJECT"

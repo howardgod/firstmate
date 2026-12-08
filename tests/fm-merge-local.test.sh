@@ -315,7 +315,7 @@ SH
 test_verdict_required_landing() {
   local out rc reason
   make_case verdict
-  printf 'require_verdict=1\nverdict_dir=%s\n' "$CASE/evidence/local-task/verdicts" >> "$META"
+  printf 'require_verdict=1\n' >> "$META"
   cat > "$CASE/verdict-check" <<SH
 #!/bin/sh
 printf '%s\\n' "\$*" >> "$CASE/verdict.log"
@@ -352,8 +352,8 @@ SH
 
   printf '0\n' > "$CASE/verdict-exit"
   out=$(verdict_check 2>&1) || fail "a passing verdict check refused: $out"
-  [ "$(tail -1 "$CASE/verdict.log")" = "$WT no-pr $CASE/evidence/local-task/verdicts $BASE $X" ] \
-    || fail "the check was not called with the worktree, no-pr, the recorded folder, the base and the head: $(tail -1 "$CASE/verdict.log")"
+  [ "$(tail -1 "$CASE/verdict.log")" = "$WT no-pr $HOME_DIR/data/local-task/verdicts $BASE $X" ] \
+    || fail "the check was not called with the worktree, no-pr, the task's verdict folder, the base and the head: $(tail -1 "$CASE/verdict.log")"
   fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a passed ready head still read pending'
   land >/dev/null || fail 'a verdict-passed head did not land'
   [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'landing did not use the verdict-passed head'
@@ -410,7 +410,44 @@ SH
   fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a head rechecked on the current base still read pending'
   land >/dev/null || fail 'a head rechecked on the current base did not land'
   [ "$(git -C "$PROJ" rev-parse HEAD)" = "$y" ] || fail 'landing did not use the rechecked head'
-  pass 'a verdict pass lets a local-only head land only on the base it was checked against, and a refused rerun discards it'
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'a landed head read as needing another verdict check'
+  pass 'a verdict pass lets a local-only head land only on the base it was checked against, a refused rerun discards it, and a landed head stays passed'
+}
+
+# A verdict check waits for the task's control lock, which a landing holds
+# from reading the pass to moving the branch, so a rerun never replaces a
+# pass while a landing is acting on it.
+test_verdict_check_waits_for_the_control_lock() {
+  local pid holder i lock
+  make_case verdict-lock
+  printf 'require_verdict=1\n' >> "$META"
+  printf '#!/bin/sh\nprintf ran >> "%s"\n' "$CASE/verdict.log" > "$CASE/verdict-check"
+  chmod +x "$CASE/verdict-check"
+  printf '%s\n' "$CASE/verdict-check" > "$HOME_DIR/config/verdict-check"
+  record_done || fail 'done head was not accepted'
+  lock="$HOME_DIR/state/.control-local-task.lock"
+  bash -c '. "$1/bin/fm-wake-lib.sh" && fm_lock_acquire_wait "$2" && : > "$3" && exec sleep 60' _ "$ROOT" "$lock" "$CASE/held" &
+  holder=$!
+  for i in $(seq 1 100); do
+    [ ! -e "$CASE/held" ] || break
+    sleep 0.1
+  done
+  [ -e "$CASE/held" ] || fail 'the stand-in landing never took the control lock'
+  FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" bash "$ROOT/bin/fm-verdict-check.sh" local-task > "$CASE/check.out" 2>&1 &
+  pid=$!
+  sleep 1
+  [ ! -e "$CASE/verdict.log" ] || fail 'the verdict check ran while another holder had the control lock'
+  [ ! -e "$HOME_DIR/state/local-task.verdict-passed" ] || fail 'a pass was recorded while another holder had the control lock'
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  for i in $(seq 1 100); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  wait "$pid" || fail "the verdict check failed after the lock was released: $(cat "$CASE/check.out")"
+  [ -e "$CASE/verdict.log" ] || fail 'the verdict check did not run once the lock was released'
+  fm_dod_verdict_pending "$META" "$HOME_DIR/state" local-task >/dev/null && fail 'the pass made after the lock was released did not count'
+  pass 'a verdict check waits for the task control lock a landing holds'
 }
 
 # A local-only task without the requirement is never checked: the command
@@ -431,4 +468,5 @@ fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_d
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
-  test_verdict_required_landing test_verdict_pass_is_tied_to_its_base test_unflagged_task_has_no_verdict_gate
+  test_verdict_required_landing test_verdict_pass_is_tied_to_its_base \
+  test_verdict_check_waits_for_the_control_lock test_unflagged_task_has_no_verdict_gate

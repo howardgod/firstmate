@@ -21,7 +21,8 @@
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
 # A task spawned with --require-verdict is refused unless its verdict check
-# passed for that exact head (bin/fm-verdict-check.sh).
+# passed for that exact head on the current tip of the branch it lands on
+# (bin/fm-verdict-check.sh).
 # tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
 # Usage: fm-merge-local.sh <task-id>
 set -eu

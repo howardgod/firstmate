@@ -65,15 +65,11 @@
 #   (bin/fm-pr-check.sh owns the gate for a PR, bin/fm-verdict-check.sh for a
 #   local-only branch). A fresh spawn refuses it when that config is missing or
 #   blank, and refuses a brief that disagrees with the flag in either direction
-#   about the fixed "Verdict requirement: required" line, or names a
-#   "Verdict folder:" other than the one this spawn records, both written by
-#   bin/fm-brief.sh --require-verdict. The folder is the launch preset's
-#   verdict_dir for this task when the preset declares one, else
-#   <data>/<id>/verdicts; a fresh ship whose preset declares verdict_dir is
-#   refused without --require-verdict. It is recorded as require_verdict=1 and
-#   verdict_dir=<folder> in state/<id>.meta, which a relaunch reuses unchanged;
-#   it is refused on scouts, secondmates, a forge=external project (its review
-#   never passes through that registration), and relaunches.
+#   about the fixed "Verdict requirement: required" line bin/fm-brief.sh
+#   --require-verdict writes. It is recorded as require_verdict=1 in
+#   state/<id>.meta, which a relaunch reuses; it is refused on scouts,
+#   secondmates, a forge=external project (its review never passes through
+#   that registration), and relaunches.
 #   Ship/scout launches always put fm-dod-lib.sh's current worker role scope
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
@@ -1066,8 +1062,6 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-launch-preset-lib.sh
 . "$SCRIPT_DIR/fm-launch-preset-lib.sh"
-# shellcheck source=bin/fm-verdict-lib.sh
-. "$SCRIPT_DIR/fm-verdict-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -1103,7 +1097,6 @@ BASE_BRANCH_SET=0
 UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
 REQUIRE_VERDICT=0
-VERDICT_DIR=
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
@@ -2816,10 +2809,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)
-  if [ "$(fm_meta_get "$RELAUNCH_META" require_verdict)" = 1 ]; then
-    REQUIRE_VERDICT=1
-    VERDICT_DIR=$(fm_verdict_dir "$RELAUNCH_META" "$DATA" "$ID")
-  fi
+  [ "$(fm_meta_get "$RELAUNCH_META" require_verdict)" != 1 ] || REQUIRE_VERDICT=1
   if [ "$KIND" = ship ]; then
     BRANCH=$(fm_meta_get "$RELAUNCH_META" branch)
     [ -n "$BRANCH" ] || BRANCH="fm/$ID"
@@ -3830,16 +3820,6 @@ if [ -n "$LAUNCH_PRESET" ]; then
   CLAUDE_PRESET_SETTINGS=$(fm_launch_preset_settings "$CONFIG" "$LAUNCH_PRESET" "$CLAUDE_WORKER_SETTINGS") || exit 1
   [ -z "$CLAUDE_PRESET_SETTINGS" ] || CLAUDE_WORKER_SETTINGS=$CLAUDE_PRESET_SETTINGS
 fi
-# Verdict folder (header above): a fresh ship takes its preset's verdict_dir,
-# which also makes the requirement mandatory, or the home default; a relaunch
-# kept the recorded folder above and never re-reads the preset.
-PRESET_VERDICT_DIR=
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
-  if [ -n "$LAUNCH_PRESET" ]; then
-    PRESET_VERDICT_DIR=$(fm_launch_preset_verdict_dir "$CONFIG" "$LAUNCH_PRESET" "$ID") || exit 1
-  fi
-  [ "$REQUIRE_VERDICT" -eq 0 ] || VERDICT_DIR=${PRESET_VERDICT_DIR:-$DATA/$ID/verdicts}
-fi
 CLAUDE_SETTINGS=
 CLAUDE_GATEWAY_ENV=
 if [ -n "$GATEWAY" ]; then
@@ -4352,16 +4332,13 @@ rovo_config_override_flag() {
 # (real paths under the task's home). The state channel dirs are created
 # lazily by their first record, so they are made here: an --add-dir naming a
 # directory that does not exist at launch would leave the channel created
-# later outside the grant. A ship spawned with --require-verdict whose verdict
-# folder lies outside data/<id> (a launch preset's verdict_dir) is also
-# granted that folder, which is per task, so the worker can read what it saved
-# there. The grant never covers the whole state/ (watcher internals live
-# there) or anything wider.
+# later outside the grant. The grant never covers the whole state/ (watcher
+# internals live there) or anything wider.
 # claude_task_channel_dirs prints those directories, one per line, creating
 # them; claude_add_dirs_flag renders them as flags.
-claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-id> [<verdict-dir>]
-  local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5 verdict_dir=${6:-}
-  local state_real data_real root_real verdict_real
+claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
+  local kind=$1 state_dir=$2 data_dir=$3 code_root=$4 id=$5
+  local state_real data_real root_real
   state_real=$(cd "$state_dir" && pwd -P) || return 1
   case "$kind" in
   secondmate)
@@ -4374,19 +4351,11 @@ claude_task_channel_dirs() {  # <kind> <state-dir> <data-dir> <code-root> <task-
     [ -d "$root_real/.agents/skills" ] || return 1
     mkdir -p "$state_real/operational-inbox" "$state_real/$id.inbox/handled" "$data_real/$id" || return 1
     printf '%s\n' "$state_real/operational-inbox" "$state_real/$id.inbox" "$data_real/$id" "$root_real/.agents/skills"
-    if [ -n "$verdict_dir" ]; then
-      mkdir -p "$verdict_dir" || return 1
-      verdict_real=$(cd "$verdict_dir" && pwd -P) || return 1
-      case "$verdict_real/" in
-        "$data_real/$id/"*) ;;
-        *) printf '%s\n' "$verdict_real" ;;
-      esac
-    fi
     ;;
   esac
 }
 
-claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id> [<verdict-dir>]
+claude_add_dirs_flag() {  # <kind> <state-dir> <data-dir> <code-root> <task-id>
   local dirs out='' d
   dirs=$(claude_task_channel_dirs "$@") || return 1
   while IFS= read -r d; do
@@ -4736,32 +4705,6 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       exit 1
     fi
   fi
-  # The worker saves its verdicts where the brief's verdict section says; the
-  # gate reads the recorded folder, so the two must be the same path. A brief
-  # scaffolded before the folder line existed names the default folder in
-  # prose, so a fresh spawn compares it only when it names a folder or the
-  # preset declares one; a relaunch keeps the recorded folder
-  # (bin/fm-verdict-lib.sh, which bin/fm-control.sh also asks before the
-  # running agent stops).
-  if [ "$KIND" = ship ] && [ "$REQUIRE_VERDICT" = 1 ]; then
-    if [ "$RELAUNCH" -eq 1 ]; then
-      fm_verdict_relaunch_brief_check "$BRIEF" "$VERDICT_DIR" "$ID" || exit 1
-    else
-      BRIEF_VERDICT_DIRS=$(fm_verdict_brief_dirs "$BRIEF" || true)
-      if { [ -n "$BRIEF_VERDICT_DIRS" ] || [ -n "$PRESET_VERDICT_DIR" ]; } \
-        && [ "$BRIEF_VERDICT_DIRS" != "$VERDICT_DIR" ]; then
-        if [ -n "$PRESET_VERDICT_DIR" ]; then
-          VERDICT_DIR_SOURCE="launch preset $LAUNCH_PRESET's verdict_dir"
-          VERDICT_DIR_REMEDY=" --launch-preset $LAUNCH_PRESET"
-        else
-          VERDICT_DIR_SOURCE="this home's default"
-          VERDICT_DIR_REMEDY=
-        fi
-        echo "error: verdict folder mismatch for $ID: the brief's verdict section names $(printf '%s\n' "${BRIEF_VERDICT_DIRS:-no Verdict folder}" | paste -sd ' ' -) but this spawn's verdict check reads $VERDICT_DIR ($VERDICT_DIR_SOURCE); re-scaffold the brief with bin/fm-brief.sh --require-verdict$VERDICT_DIR_REMEDY" >&2
-        exit 1
-      fi
-    fi
-  fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
   SOURCE_BRIEF=$BRIEF
@@ -4901,10 +4844,6 @@ if [ "$KIND" = ship ]; then
       echo "error: --yolo on is refused for $ID: $PROJ_NAME is registered forge=external, where firstmate can neither observe nor perform the review tool's approval or merge; spawn with --yolo off" >&2
       exit 1
     fi
-    if [ -n "$PRESET_VERDICT_DIR" ]; then
-      echo "error: launch preset $LAUNCH_PRESET is refused for $ID: it declares verdict_dir, so its ships require a verdict, but $PROJ_NAME is registered forge=external, whose review is recorded by bin/fm-review-check.sh, never through the registration that runs the verdict check; launch with another preset" >&2
-      exit 1
-    fi
     if [ "$REQUIRE_VERDICT" = 1 ]; then
       echo "error: --require-verdict is refused for $ID: $PROJ_NAME is registered forge=external, whose review is recorded by bin/fm-review-check.sh, never through the PR registration that runs the verdict check; spawn without --require-verdict" >&2
       exit 1
@@ -4927,13 +4866,6 @@ if [ "$KIND" = ship ]; then
         exit 1
       fi
     fi
-  fi
-  # A preset that declares verdict_dir makes the requirement mandatory for a
-  # fresh ship; checked after the forge=external refusal, which names the
-  # preset itself as what cannot be used there.
-  if [ -n "$PRESET_VERDICT_DIR" ] && [ "$REQUIRE_VERDICT" -eq 0 ]; then
-    echo "error: launch preset $LAUNCH_PRESET declares verdict_dir, so every ship launched with it requires a verdict saved in $PRESET_VERDICT_DIR; re-scaffold the brief with bin/fm-brief.sh --require-verdict --launch-preset $LAUNCH_PRESET and spawn with --require-verdict" >&2
-    exit 1
   fi
   # Self-repository publication gate (bin/fm-role-lib.sh): a ship task whose
   # project is firstmate's own repository may launch a publishing contract only
@@ -6655,7 +6587,7 @@ claude*)
   # "Adding a new directory" dialog; register them there too. The spawn's own
   # store is left as it was.
   if [ -n "$LAUNCH_PRESET_CONFIG_DIR" ]; then
-    spawn_channel_dirs=$(claude_task_channel_dirs "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID" "$VERDICT_DIR") || {
+    spawn_channel_dirs=$(claude_task_channel_dirs "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
       echo "error: could not resolve the task-channel directories for $ID's Claude trust registration; $(spawn_endpoint_hint)" >&2
       exit 1
     }
@@ -7752,7 +7684,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict verdict_dir forge backup_remote backup_prefix model effort gateway gateway_provider launch_preset opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential no_launch_preset", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent require_verdict forge backup_remote backup_prefix model effort gateway gateway_provider launch_preset opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential no_launch_preset", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7777,11 +7709,8 @@ preserve_relaunch_meta() {
   echo "tasktmp=$TASK_TMP"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
-  # Read by the verdict gates (bin/fm-pr-check.sh, bin/fm-verdict-check.sh)
-  # and bin/fm-crew-state.sh; a task recorded before verdict_dir existed has
-  # none, and its gate reads <data>/<id>/verdicts.
+  # Read by bin/fm-pr-check.sh's verdict gate and bin/fm-crew-state.sh.
   [ "$REQUIRE_VERDICT" = 0 ] || echo "require_verdict=1"
-  [ "$REQUIRE_VERDICT" = 0 ] || [ -z "$VERDICT_DIR" ] || echo "verdict_dir=$VERDICT_DIR"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
@@ -8128,7 +8057,7 @@ case "$LAUNCH" in
 esac
 case "$LAUNCH" in
 *__CLAUDEADDDIRS__*)
-  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID" "$VERDICT_DIR") || {
+  CLAUDE_ADD_DIRS=$(claude_add_dirs_flag "$KIND" "$STATE" "$DATA" "$FM_ROOT" "$ID") || {
     echo "error: could not resolve the task-channel directories for $ID's claude --add-dir grant" >&2
     exit 1
   }

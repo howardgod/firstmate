@@ -110,17 +110,7 @@ test_spawn_refusals_before_launch() {
   printf '\nVerdict requirement: required\n' >> "$HOME_DIR/data/$id/brief.md"
   out=$(run_spawn "$id" --mode direct-PR --yolo off --require-verdict); status=$?
   refused_before_launch "$id" "a --require-verdict spawn on forge=external" "--require-verdict is refused" "$out" "$status"
-
-  # A preset that makes the verdict mandatory cannot be used where no verdict
-  # can be checked; the refusal names the preset, not a flag that cannot work.
-  id=ext-preset-r1
-  make_case preset "$id"
-  mkdir -p "$HOME_DIR/config/launch-presets"
-  printf '%s\n' '{"verdict_dir":"/srv/evidence/{task}/verdicts"}' > "$HOME_DIR/config/launch-presets/vk.json"
-  out=$(run_spawn "$id" --mode direct-PR --yolo off --harness claude --launch-preset vk); status=$?
-  refused_before_launch "$id" "a verdict preset on forge=external" "launch preset vk is refused for $id" "$out" "$status"
-  assert_not_contains "$out" "spawn with --require-verdict" "the forge=external refusal offered a remedy that cannot work"
-  pass "forge=external spawn: yolo, a missing adapter, an absent or aliasing backup, an overlapping prefix, a forge mismatch, a verdict requirement, and a verdict preset all refuse before launch"
+  pass "forge=external spawn: yolo, a missing adapter, an absent or aliasing backup, an overlapping prefix, a forge mismatch, and a verdict requirement all refuse before launch"
 }
 
 test_spawn_installs_the_guard_and_records_the_task() {

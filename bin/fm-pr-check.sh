@@ -350,14 +350,14 @@ fi
 # Verdict gate for a task spawned with --require-verdict (require_verdict=1 in
 # its metadata): the PR is registered only when the home's configured check
 # passes for it, run by fm_verdict_run (bin/fm-verdict-lib.sh) as
-# `<command> <task worktree> <pr-number> <verdict folder>`. A refusal records
+# `<command> <task worktree> <pr-number> <data>/<id>/verdicts`. A refusal records
 # state/<id>.verdict-refused, which bin/fm-crew-state.sh reads as blocked with
 # the check's reason; a pass removes it. The merge-time re-record skips the
 # gate: it runs only on the merge authority's word and guards no ready report.
 # A task without the requirement never reads the config.
 if [ "$(grep '^require_verdict=' "$META" | tail -1 | cut -d= -f2- || true)" = 1 ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ]; then
   fm_verdict_run "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" "$URL" "$WT" "$NUMBER" \
-    "$(fm_verdict_dir "$META" "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID")" || exit 1
+    "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$ID/verdicts" || exit 1
 fi
 
 META_TMP=

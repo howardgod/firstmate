@@ -221,8 +221,6 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-launch-preset-lib.sh
 . "$SCRIPT_DIR/fm-launch-preset-lib.sh"
-# shellcheck source=bin/fm-verdict-lib.sh
-. "$SCRIPT_DIR/fm-verdict-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
 
@@ -1309,11 +1307,6 @@ do_relaunch() {
       RELAUNCH_BRIEF="$DATA/$ID/brief.md"
       [ -f "$RELAUNCH_BRIEF" ] \
         || die "task $ID has no instructions at $RELAUNCH_BRIEF; refusing to relaunch a worker with nothing to work from"
-      # The launch owner refuses a brief naming a verdict folder other than the
-      # recorded one; refuse it here, before the running agent stops.
-      if [ "$KIND" = ship ] && [ "$(fm_meta_get "$META" require_verdict)" = 1 ]; then
-        fm_verdict_relaunch_brief_check "$RELAUNCH_BRIEF" "$(fm_verdict_dir "$META" "$DATA" "$ID")" "$ID" || exit 1
-      fi
       [ "$NOTE_SET" = 1 ] && [ -n "$NOTE" ] \
         || die "relaunch of a $KIND task requires --note (or --note-file): the replacement worker inherits the local copy but none of the conversation, so it must be told what happened"
       ;;
