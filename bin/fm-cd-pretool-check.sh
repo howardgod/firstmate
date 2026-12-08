@@ -28,6 +28,12 @@
 #          deny object on stdout unless --claude was supplied.
 #   DENY, --cursor - exit 0 and Cursor's own decision object on stdout. Cursor
 #          reads the returned object rather than the exit status.
+#   REWRITE, --claude with a stdin payload - exit 0, empty stderr, and one
+#          Claude PreToolUse object on stdout whose updatedInput is the payload's
+#          tool_input with the command wrapped in one subshell, "(<cmd>\n)". It
+#          sets no permissionDecision, so Claude's normal permission flow still
+#          approves or refuses the rewritten command. Every other entry form
+#          renders the policy's rewrite verdict as the DENY above.
 #   INERT - not the real primary checkout (a crewmate/scout task worktree or a
 #           non-firstmate repo): exit 0 with no output, exactly like ALLOW.
 #   FAIL OPEN - malformed or empty stdin, missing jq for stdin transport,
@@ -57,6 +63,9 @@ Claude/Codex tool_input.command).
 Fires only in the real primary firstmate checkout; it is a silent no-op in a
 crewmate/scout task worktree or any non-firstmate repo.
 Exits 0 to allow and 2 to deny a persistent top-level cwd change.
+With --claude and a stdin payload, a command whose only persistent cd is a
+leading `cd <dir> &&` is instead rewritten into a subshell: exit 0 and a
+Claude updatedInput object on stdout.
 A cd whose single literal absolute target resolves to this checkout itself is
 allowed, because it cannot move the shell out of the home.
 The deny reason is written to stderr, with a Grok decision object on stdout
@@ -178,7 +187,10 @@ POLICY_OUTPUT=$(node "$POLICY" --home "$FM_ROOT" --command "$CMD" 2>/dev/null) |
 
 TAB=$(printf '\t')
 DECISION=${POLICY_OUTPUT%%"$TAB"*}
-[ "$DECISION" = "deny" ] || exit 0
+case "$DECISION" in
+  deny|rewrite) ;;
+  *) exit 0 ;;
+esac
 REST=${POLICY_OUTPUT#*"$TAB"}
 [ "$REST" != "$POLICY_OUTPUT" ] || exit 0
 CODE=${REST%%"$TAB"*}
@@ -188,6 +200,19 @@ REASON=${REST#*"$TAB"}
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '
 }
+
+# Only Claude's stdin payload carries the whole tool_input object that
+# updatedInput must replace, so only that entry renders a rewrite; a failed
+# render falls through to the deny below.
+if [ "$DECISION" = "rewrite" ] && [ "$CLAUDE_MODE" -eq 1 ] && [ "$CMD_SET" -eq 0 ]; then
+  CONTEXT="cd-guard ran this command inside a subshell, ( ... ), so its leading cd did not change the shell's working directory. Later commands still start in the firstmate home, not in the cd target."
+  if printf '%s' "$PAYLOAD" | jq -ce --arg context "$CONTEXT" '
+    select(.tool_input.command | type == "string")
+    | {hookSpecificOutput: {hookEventName: "PreToolUse", updatedInput: (.tool_input + {command: ("(" + .tool_input.command + "\n)")}), additionalContext: $context}}
+  ' 2>/dev/null; then
+    exit 0
+  fi
+fi
 
 DETAIL="[$CODE] $REASON"
 ESCAPED=$(json_escape "$DETAIL")

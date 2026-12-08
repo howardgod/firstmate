@@ -49,6 +49,21 @@ The guard **allows** everything else, including these safe scoped forms that mus
 - A `command` query such as `command -v cd`, `command -V cd`, or a clustered form such as `command -pv cd`, because it reports command resolution without executing the named builtin.
 - The token `cd` appearing as data: quoted text (`echo "cd projects/foo"`), a comment, a substring of another word (`cdk`, `abcd`, `record`), a `printf` payload, or any later argument word.
 
+### Claude subshell rewrite
+
+On Claude, one blocked shape is rewritten instead of denied: a command whose only persistent `cd` is a plain leading `cd <dir> &&`, meaning the first word of the first list node, with no leading assignment, wrapper, `command`, or `builtin`, followed by `&&` (`cd projects/foo && make`, `cd projects/foo && make | tee log`, `cd projects/foo && make\necho done`).
+Running that whole command inside one subshell keeps every effect except the persistent cwd change, so the agent no longer spends a turn rewriting it by hand.
+The policy marks such a command `rewrite` while keeping the `persistent-cd` code and reason, and the transport wraps the payload's command text as `(<command>` plus a newline and `)`.
+The newline keeps a trailing comment or a here-document terminator from swallowing the closing parenthesis.
+Every other blocked shape still denies with today's reason: a bare `cd X`, `cd X; cmd`, `cd X || cmd`, `pushd` or `popd`, a prefixed `cd`, a `cd` later in the line, and any command with a second persistent `cd`.
+
+Only Claude's stdin entry renders the rewrite, because only its payload carries the whole `tool_input` object that Claude's `updatedInput` replaces.
+The rewrite sets no `permissionDecision`, so Claude's normal permission flow still approves or refuses the rewritten command; returning `allow` would also auto-approve any command that happens to start with `cd <dir> &&`.
+Every other entry form, including Claude's `--command` form, renders the `rewrite` verdict as the ordinary deny.
+
+Claude also delivers Monitor-tool commands to a `Bash`-matcher hook as a Bash payload, and ignores `updatedInput` on them, so a leading `cd <dir> &&` in a Monitor command runs unwrapped.
+That does not move the primary shell, because a Monitor command runs as its own process.
+
 An absolute-path `cd` is otherwise blocked on purpose: the ALLOW carve-out for absolute paths is for commands that address a target by absolute path, not for `cd`, which relocates the shell itself regardless of whether its argument is relative or absolute.
 Blocking a top-level `cd` is safe in the strong sense: the guard's steady state is "always at the home", so a return-to-home `cd` is redundant rather than necessary, and the block never causes a wrong-directory write.
 
@@ -100,7 +115,7 @@ A broken hook must never deny every shell tool call.
 
 ## Output contract
 
-Identical in shape to `docs/arm-pretool-check.md`:
+Allow and deny are identical in shape to `docs/arm-pretool-check.md`, and only the cd-guard has the rewrite outcome:
 
 - Allow (and inert-outside-primary) returns exit 0 with both streams empty.
 - Deny returns exit 2 and writes `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[persistent-cd] reason"}` to stderr.
@@ -109,6 +124,7 @@ Identical in shape to `docs/arm-pretool-check.md`:
 - Codex blocks on exit 2 and displays stderr.
 - OpenCode throws only when the checker exits 2.
 - Pi, pi-signed, and omp return `{block: true}` only when the checker exits 2.
+- A Claude rewrite (`--claude` with a stdin payload) returns exit 0, empty stderr, and one stdout object, `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{...tool_input, "command":"(<command>\n)"},"additionalContext":"..."}}`; the context tells the agent the shell's working directory did not change.
 
 ## Shared classifier ownership
 
@@ -121,7 +137,7 @@ The cd-guard never duplicates shell lexing; it adds only the cd-specific decisio
 
 | Harness | Entry | Adapter behavior on checker exit 2 |
 | --- | --- | --- |
-| Claude | `.claude/settings.json` PreToolUse Bash hook forwarding stdin with `--claude` | Blocks the tool call; stderr deny object, stdout empty. |
+| Claude | `.claude/settings.json` PreToolUse Bash hook forwarding stdin with `--claude` | Blocks the tool call; stderr deny object, stdout empty. A rewrite exits 0 instead, and Claude runs the subshell-wrapped command through its normal permission flow. |
 | Codex | `.codex/hooks.json` PreToolUse hook that anchors from `pwd -P`, verifies the hook-loaded firstmate root, and forwards the payload | Blocks on exit 2 and displays stderr. |
 | Grok | `.grok/hooks/fm-primary-cd-check.json` PreToolUse hook anchored on `${GROK_WORKSPACE_ROOT:-}` | Consumes the stdout `decision=deny` object. |
 | OpenCode | `.opencode/plugins/fm-primary-cd-check.js` `tool.execute.before` on 1.x, `execute.before` for the `shell` tool on 2.x | Throws, which surfaces as the failed tool result. |
@@ -136,7 +152,8 @@ Every shell variable reference in the Grok hook command carries an inline defaul
 
 `tests/fm-cd-pretool-check.test.sh` owns the acceptance matrix.
 Every block and allow case runs through Codex-shaped stdin, Claude-shaped stdin, Grok-shaped stdin, OpenCode-shaped CLI, and Pi-shaped CLI entry forms.
-The suite also proves the home exemption (a literal absolute `cd` to the primary checkout, with and without a symlink, allowed; a child, sibling, parent, `pushd`, option-bearing, unexpanded, or glob target denied), the end-to-end cwd-leak regression (a firstmate-owned backlog write leaking into a project clone, then denied at the exact command), the checkout scoping (fires in a git-cloned secondmate fixture, inert in a crewmate/scout linked worktree, inert outside a firstmate checkout, inert outside a git repo), the fail-open transport behavior, the prefilter fast path, the policy CLI output contract, and the per-harness wiring.
+Rewrite cases expect the Claude-shaped stdin entry to print the subshell-wrapped `updatedInput` and every other entry form to deny.
+The suite also proves the Claude rewrite end to end (a full Claude PreToolUse payload keeps every other `tool_input` field, and the rewritten text, run from the home, executes inside the target and leaves the shell at the home, including trailing-comment, here-document, and multi-line commands), the home exemption (a literal absolute `cd` to the primary checkout, with and without a symlink, allowed; a child, sibling, parent, `pushd`, option-bearing, unexpanded, or glob target denied), the end-to-end cwd-leak regression (a firstmate-owned backlog write leaking into a project clone, then denied at the exact command), the checkout scoping (fires in a git-cloned secondmate fixture, inert in a crewmate/scout linked worktree, inert outside a firstmate checkout, inert outside a git repo), the fail-open transport behavior, the prefilter fast path, the policy CLI output contract, and the per-harness wiring.
 
 Run:
 
@@ -172,3 +189,15 @@ OPENCODE_CONFIG_CONTENT='{"permission":{"*":"allow"}}' opencode run --print-logs
 pi -p -e .pi/extensions/fm-primary-turnend-guard.ts --no-context-files --no-session "$PROMPT"
 grok --trust -p "$PROMPT" --permission-mode bypassPermissions --output-format plain
 ```
+
+## Live validation record, 2026-12-08: Claude rewrite
+
+Claude Code 2.1.339 ran in a scratch git repo whose `.claude/settings.json` registered a stub PreToolUse `Bash` hook that logged each payload and returned the rewrite object for `cd projects/foo && ...`, with and without `permissionDecision: "allow"`.
+
+- With no `permissionDecision` and `--dangerously-skip-permissions`, `cd projects/foo && pwd` printed `.../projects/foo`, the next separate `pwd` printed the repo root, and Claude quoted the hook's `additionalContext`.
+- With no `permissionDecision` and `--permission-mode default`, the rewritten command was refused by the normal permission check (`This command uses shell operators that require approval for safety`), so the rewrite does not approve anything.
+- With `permissionDecision: "allow"` and `--permission-mode default`, the same command ran without a prompt, which is the auto-approval the shipped rewrite avoids.
+- A Monitor-tool call of `cd projects/foo && pwd && sleep 1` reached the hook as `tool_name: "Bash"`, ran unwrapped in `.../projects/foo`, and a following Bash `pwd` still printed the repo root.
+- The real `bin/fm-cd-pretool-check.sh --claude`, registered in a scratch primary-shaped checkout, rewrote `cd projects/foo && pwd > rewrite.txt && pwd`: it printed `.../projects/foo`, created `projects/foo/rewrite.txt`, and the next `pwd` printed the checkout root, while `cd projects/foo; pwd` was still denied with `[persistent-cd]`.
+
+The launch command was `claude -p "$PROMPT" --setting-sources project <permission flag> --output-format text`.
