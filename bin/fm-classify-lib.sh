@@ -1039,10 +1039,12 @@ status_open_decisions() {  # <status-file> [<kind>]
 # Resolve the log's current declaration at one boundary for crew-state consumers.
 # Any decision the fold still holds open wins over unrelated events, and the
 # fold's most recently opened record supplies it; a standing declared wait, then
-# the latest recognized event, stands when nothing is open.
+# the latest recognized event, stands when nothing is open. A done followed only
+# by resolved lines (a worker clearing its own wait after reporting done) is still
+# the current done.
 # Actual run/pane evidence is still reconciled by fm-crew-state.sh.
 status_current_line() {  # <status-file> <kind>
-  local open key verb note current=''
+  local open key verb note current='' crew
   open=$(status_open_decisions "$1" "$2")
   while IFS=$'\t' read -r key verb note; do
     case "$verb" in ?*) current="$verb [key=$key]: $note" ;; esac
@@ -1050,7 +1052,15 @@ status_current_line() {  # <status-file> <kind>
 $open
 EOF
   [ -n "$current" ] || current=$(status_declared_wait_line "$1")
-  [ -n "$current" ] || current=$(last_status_line "$1")
+  if [ -z "$current" ]; then
+    current=$(last_status_line "$1")
+    status_line_verb "$current" verb
+    if [ "$verb" = "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" ]; then
+      crew=$(last_crew_status_line "$1")
+      status_line_verb "$crew" verb
+      [ "$verb" != "done" ] || current=$crew
+    fi
+  fi
   printf '%s\n' "$current"
 }
 

@@ -3348,6 +3348,34 @@ test_no_run_idle_secondmate_resolved_event_not_state() {
   pass "a trailing resolved: event does not corrupt state render (idle stays idle)"
 }
 
+# A worker that clears its own declared wait writes `resolved` after its `done:`
+# (paused / done / resolved). The trailing resolved line must not hide that done,
+# but it must not hide a later crew event or a decision still open either.
+test_done_followed_only_by_resolved_reads_done() {
+  reset_fakes
+  local d; d=$(new_case done-then-resolved)
+  make_repo_on_branch "$d/wt" fm/done-resolved
+  make_fakebin "$d" >/dev/null
+  git -C "$d/wt" commit -q --allow-empty -m 'local-only fix'
+  fm_write_meta "$d/state/done-resolved.meta" "window=fm:fm-done-resolved" "worktree=$d/wt" \
+    "project=$d/wt" "kind=ship" "mode=local-only" "harness=claude"
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" done-resolved
+  printf 'paused [at=1]: waiting on second opinion\ndone [at=2]: ready branch fm/done-resolved\nresolved [at=3]: own waits cleared\n' > "$d/state/done-resolved.status"
+  local out; out=$(run_crew_state "$d" done-resolved)
+  assert_contains "$out" "state: done" "done followed only by resolved reads done"
+  assert_contains "$out" "ready branch fm/done-resolved" "the done line supplies the detail"
+  assert_contains "$(cat "$d/state/done-resolved.meta")" "local_done_head=$(git -C "$d/wt" rev-parse HEAD)" \
+    "the accepted done pins the local done head"
+  printf 'done [at=2]: first pass\nworking [at=3]: reopened\nresolved [at=4]: own waits cleared\n' > "$d/state/done-resolved.status"
+  out=$(run_crew_state "$d" done-resolved)
+  assert_not_contains "$out" "state: done" "a later working line keeps the earlier done from standing"
+  printf 'done [at=2]: first pass\nblocked [key=q]: need access\nresolved [key=other]: unrelated\n' > "$d/state/done-resolved.status"
+  out=$(run_crew_state "$d" done-resolved)
+  assert_contains "$out" "state: blocked" "an open decision is not hidden by an unrelated resolved"
+  pass "done followed only by resolved lines reads done"
+}
+
 test_dead_window_ignores_stale_status_log() {
   reset_fakes
   local d; d=$(new_case dead-window)
@@ -6908,6 +6936,7 @@ test_no_run_idle_pane_uses_keyed_log
 test_no_run_idle_pane_paused
 test_no_run_idle_pane_custom_paused_verb
 test_no_run_idle_secondmate_resolved_event_not_state
+test_done_followed_only_by_resolved_reads_done
 test_dead_window_ignores_stale_status_log
 test_gone_window_in_live_session_ignores_stale_status_log
 test_no_run_tmux_unreadable_reads_unreachable_not_gone
