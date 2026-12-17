@@ -1187,7 +1187,7 @@ fm_dod_verdict_pending() {  # <meta> <state> <id>
     # Passed for this head on the current base, or passed and already landed there.
     if head=$(fm_dod_local_done_head "$meta") \
       && proj=$(fm_dod_meta_value "$meta" project) \
-      && base=$(fm_dod_local_base_commit "$proj") \
+      && base=$(fm_dod_local_base_commit "$proj" "$meta") \
       && passed=$(cat "$2/$3.verdict-passed" 2>/dev/null) \
       && { [ "$passed" = "$base $head" ] \
         || { [ "${passed#* }" = "$head" ] && git -C "$proj" merge-base --is-ancestor "$head" "$base" 2>/dev/null; }; }; then
@@ -1224,11 +1224,14 @@ fm_dod_local_default_branch() {  # <proj>
   return 1
 }
 
-# The commit a local-only task's ready branch lands on: the tip of
-# fm_dod_local_default_branch in checkout <proj>. 1 when it does not resolve.
-fm_dod_local_base_commit() {  # <proj>
-  local branch
-  branch=$(fm_dod_local_default_branch "$1") || return 1
+# The commit a local-only task's ready branch lands on in checkout <proj>: the
+# tip of the task's recorded base_branch= in <meta> when it has one (the branch
+# bin/fm-merge-local.sh lands it on), else of fm_dod_local_default_branch. 1
+# when it does not resolve.
+fm_dod_local_base_commit() {  # <proj> [<meta>]
+  local branch=''
+  [ -z "${2:-}" ] || branch=$(fm_dod_meta_value "$2" base_branch)
+  [ -n "$branch" ] || branch=$(fm_dod_local_default_branch "$1") || return 1
   git -C "$1" rev-parse --verify --quiet "refs/heads/$branch^{commit}"
 }
 

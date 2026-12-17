@@ -577,6 +577,39 @@ test_rebased_head_lands_after_rerecord() {
   pass 'a rebased head refuses until re-recorded, a second done never re-records it, and the re-recorded head lands'
 }
 
+# A task with a recorded base branch re-records a head rebased onto that branch,
+# even when it has diverged from the default branch, and lands it there.
+test_rebased_head_on_recorded_base_rerecords_and_lands() {
+  local out main feature_tip
+  make_case rerecord-based
+  main=$(git -C "$PROJ" branch --show-current)
+  git -C "$PROJ" checkout -q -b feature
+  printf 'on the base\n' > "$PROJ/base.txt"
+  git -C "$PROJ" add base.txt
+  git -C "$PROJ" commit -q -m B
+  git -C "$PROJ" checkout -q "$main"
+  printf 'main diverged\n' > "$PROJ/main-only.txt"
+  git -C "$PROJ" add main-only.txt
+  git -C "$PROJ" commit -q -m M
+  git -C "$PROJ" checkout -q feature
+  printf 'base_branch=feature\n' >> "$META"
+  record_done || fail 'based done head was not accepted'
+  printf 'base moved\n' > "$PROJ/base2.txt"
+  git -C "$PROJ" add base2.txt
+  git -C "$PROJ" commit -q -m B2
+  feature_tip=$(git -C "$PROJ" rev-parse HEAD)
+  git -C "$WT" rebase -q feature || fail 'could not rebase the ship onto the base branch'
+  X2=$(git -C "$WT" rev-parse HEAD)
+
+  out=$(rerecord "$X2" 2>&1) || fail "a head rebased onto the recorded base was refused: $out"
+  assert_equals "$X2" "$(fm_dod_local_done_head "$META")" 'the re-record did not replace the recorded head'
+  out=$(land 2>&1) || fail "the re-recorded head did not land on the recorded base: $out"
+  assert_equals "$X2" "$(git -C "$PROJ" rev-parse feature)" 'the base branch was not fast-forwarded to the re-recorded head'
+  git -C "$PROJ" merge-base --is-ancestor "$feature_tip" "$X2" || fail 'the landed head dropped the base branch tip'
+  [ ! -e "$PROJ/main-only.txt" ] || fail 'landing on the base branch brought in default-branch content'
+  pass 'a head rebased onto a recorded base branch re-records against that branch and lands there'
+}
+
 # Every re-record precondition refuses without changing the recorded head, and
 # a branch that moves after the re-record refuses at landing.
 test_rerecord_refusals() {
@@ -614,7 +647,7 @@ test_rerecord_refusals() {
   git -C "$WT" commit -q --amend -m X-amended
   amended=$(git -C "$WT" rev-parse HEAD)
   out=$(rerecord "$amended" 2>&1) && fail "a head that is not a fast-forward of main was re-recorded: $out"
-  assert_contains "$out" 'is not a fast-forward of the default branch tip' 'the not-rebased refusal did not say why'
+  assert_contains "$out" 'is not a fast-forward of the landing branch tip' 'the not-rebased refusal did not say why'
   assert_equals "$X" "$(fm_dod_local_done_head "$META")" 'the not-rebased refusal changed the recorded head'
   pass 'a re-record refuses with no accepted done, on top of the recorded head, off the branch tip, abbreviated, or not rebased, and a later branch move still refuses'
 }
@@ -742,5 +775,6 @@ fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_d
   test_unchecked_head_on_the_base_tip_is_not_ready test_relative_verdict_folder_is_refused \
   test_unflagged_task_has_no_verdict_gate test_rebased_head_lands_after_rerecord \
   test_rerecord_refusals test_rerecord_keeps_captain_hold test_rerecord_rechecks_verdict \
+  test_rebased_head_on_recorded_base_rerecords_and_lands \
   test_control_locked_done_recording_takes_metadata_lock \
   test_recorded_base_lands_the_done_head_on_that_branch test_recorded_base_shadowed_by_a_tag_lands_on_the_branch

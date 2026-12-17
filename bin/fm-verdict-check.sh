@@ -62,7 +62,7 @@ BRANCH=$(fm_dod_meta_value "$META" branch)
 SUBJECT="${BRANCH:-fm/$ID}@$HEAD"
 PROJ=$(fm_dod_meta_value "$META" project)
 rm -f -- "$STATE/$ID.verdict-passed"
-BASE=$(fm_dod_local_base_commit "$PROJ") \
+BASE=$(fm_dod_local_base_commit "$PROJ" "$META") \
   || fm_verdict_refuse "$STATE" "$ID" "$SUBJECT" "the base branch of $PROJ cannot be resolved for the verdict check" || exit 1
 fm_verdict_run "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" "$SUBJECT" \
   "$(fm_dod_meta_value "$META" worktree)" no-pr \

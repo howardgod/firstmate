@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Re-record a local-only ship task's ready head after the worker rebased its
-# branch onto a moved default branch, so bin/fm-merge-local.sh can land the
+# branch onto its moved landing branch (the task's recorded base branch, else
+# the default branch), so bin/fm-merge-local.sh can land the
 # rebased head of the same task. The first accepted done report latches
 # local_done_head= (bin/fm-dod-lib.sh), and a later done report never changes
 # it; this explicit firstmate command is the only path that does.
@@ -11,7 +12,7 @@
 #     recorded ship branch in the project checkout;
 #   - the recorded head is not an ancestor of <head commit> (commits added on
 #     top are revised work, which still needs a new task/approval record);
-#   - the current tip of the default branch is an ancestor of <head commit>,
+#   - the current tip of the landing branch is an ancestor of <head commit>,
 #     so the head is a clean fast-forward onto it.
 # The same head again is a no-op. Each re-record appends one
 # `local_done_rerecord=<epoch> <old head> <new head>` line to the task
@@ -101,9 +102,9 @@ if git -C "$PROJ" merge-base --is-ancestor "$OLD" "$NEW" 2>/dev/null; then
   echo "error: $NEW builds on the recorded head $OLD, which is revised work, not a rebase; it needs a new task/approval record" >&2
   exit 1
 fi
-BASE=$(fm_dod_local_base_commit "$PROJ") || { echo "error: cannot resolve the default branch of $PROJ" >&2; exit 1; }
+BASE=$(fm_dod_local_base_commit "$PROJ" "$META") || { echo "error: cannot resolve the landing branch of $PROJ" >&2; exit 1; }
 git -C "$PROJ" merge-base --is-ancestor "$BASE" "$NEW" || {
-  echo "error: $NEW is not a fast-forward of the default branch tip $BASE; rebase onto it first" >&2
+  echo "error: $NEW is not a fast-forward of the landing branch tip $BASE; rebase onto it first" >&2
   exit 1
 }
 

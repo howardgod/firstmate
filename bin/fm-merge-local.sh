@@ -107,7 +107,7 @@ if [ "$(fm_dod_meta_value "$META" require_verdict)" = 1 ]; then
   VERDICT_PROJ=$(fm_dod_meta_value "$META" project)
   VERDICT_BRANCH=$(fm_dod_meta_value "$META" branch)
   VERDICT_SUBJECT="${VERDICT_BRANCH:-fm/$ID}@$MERGE_EXPECTED_HEAD"
-  VERDICT_BASE=$(fm_dod_local_base_commit "$VERDICT_PROJ") \
+  VERDICT_BASE=$(fm_dod_local_base_commit "$VERDICT_PROJ" "$META") \
     || fm_verdict_refuse "$STATE" "$ID" "$VERDICT_SUBJECT" "the base branch of $VERDICT_PROJ cannot be resolved for the verdict check" || exit 1
   fm_verdict_run "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$STATE" "$ID" "$VERDICT_SUBJECT" \
     "$(fm_dod_meta_value "$META" worktree)" no-pr \
