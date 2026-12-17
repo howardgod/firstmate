@@ -46,7 +46,7 @@ It never removes this skill's authority, and its `ambiguous`, `escalate`, and `e
 
 When the home declares `config/claude-accounts` or `config/codex-accounts`, each candidate on that runner is one candidate per declared account (a Claude gateway profile excepted; `docs/configuration.md` "Declared account lists"), and the spawn needs the chosen account as `--account <entry>`.
 The opt-in typed resolver does this expansion itself: its per-account candidate lines and the `--account` on its `clear` profile line are the result, so there is nothing further to measure or choose for it.
-Do the rest of this section when the resolver is off, returns anything but `clear`, or the home declares the shared-quota opt-out, which measures no account.
+Do the rest of this section when the resolver is off, returns anything but `clear`, returns a gateway profile's `clear` line without `--account`, or the home declares the shared-quota opt-out, which measures no account.
 Measure them with `bin/fm-claude-account-quota.sh [--model <model>]` or `bin/fm-codex-account-quota.sh [--model <model>]` instead of the default TOON's single `claude` or `codex` row, which reads only the ambient account; `bin/fm-account-quota-lib.sh` owns the per-account read and output.
 It prints data only, never a choice: each account's applicable scopes and any uncertainty it could not measure.
 Apply the three gates below to each account's rows, taking a projected runway's time from the row's own `usableRunwaySeconds`, rank the eligible ones by their limiting scope's `spendPriority` exactly as for profiles, and pass the chosen entry as `--account <entry>`.

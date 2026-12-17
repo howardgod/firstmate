@@ -75,10 +75,10 @@
 #   unranked with its reason disclosed. A rule floor on that runner's provider
 #   holds when any declared entry clears it. The shared-quota opt-out measures
 #   no account, so the account is then chosen separately. A gateway profile
-#   spends its proxied vendor's quota, so it stays one candidate ranked on the
-#   ambient snapshot and names the first declared entry only because fm-spawn
-#   requires an account for the launch. Without a list, behavior and output
-#   are unchanged.
+#   spends its proxied vendor's quota, so it stays one candidate with no account,
+#   ranked on the ambient snapshot; when it wins, its profile line carries no
+#   --account and a note says the launch account is chosen separately, as under
+#   the shared-quota opt-out. Without a list, behavior and output are unchanged.
 #   The model never sees quota, catalogs, approvals, preferred_provider,
 #   confidence floors, `why`, or `use`. With no rules, it returns a non-clear
 #   result so firstmate keeps using the existing intake.
@@ -717,15 +717,12 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
   ($resp[0]) as $r | ($rules[0]) as $cfg | ($quota[0]) as $q | ($r.answers.rule) as $a |
   def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
   # A candidate carrying an account binds to that declared account'"'"'s own
-  # reading (one root, so its first row of the provider); every other candidate,
-  # including a gateway profile, which spends its proxied vendor'"'"'s quota and
-  # carries an account only for the launch, binds to the one snapshot through
-  # quota_row.
-  def account_bound($c): ($c.account // null) != null and ($c.gateway // null) == null;
-  def entry_of($c): if account_bound($c) | not then null
+  # reading (one root, so its first row of the provider); every other candidate
+  # binds to the one snapshot through quota_row.
+  def entry_of($c): if ($c.account // null) == null then null
     else (($accts[0][$c.harness].entries // []) | map(select(.account == $c.account)) | .[0]) end;
   def prov($c; $p; $lane):
-    if account_bound($c) then ((entry_of($c).snapshot.providers // []) | map(select(.provider == $p)) | .[0])
+    if ($c.account // null) != null then ((entry_of($c).snapshot.providers // []) | map(select(.provider == $p)) | .[0])
     else quota_row($q; $p; $lane) end;
   def rows($c; $p; $lane): (prov($c; $p; $lane) | .quotaSemantics.effectiveAvailability // []);
   def bare($m): ($m | split("/") | last);
@@ -758,7 +755,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     elif $p == null then {profile: $c, eligible: false, reason: "no provider family for harness \($c.harness); declare provider on the profile"}
     elif prov($c; $p; $lane) == null then
       {profile: $c, provider: $p, eligible: true, unranked: true,
-       reason: (if account_bound($c)
+       reason: (if ($c.account // null) != null
                 then "account \($c.account) not measured: \(entry_of($c).error // "no \($p) quota row")"
                 elif any($q.providers[]; .provider == $p)
                 then "provider \($p) has no quota row for account \(if $lane == "" then "default" else $lane end)"
@@ -802,12 +799,10 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
       end
     end;
   # A runner with a declared account list is one candidate per declared entry.
-  # A gateway profile stays one candidate: the accounts do not change its quota,
-  # so it names the first declared entry, which fm-spawn needs for a launch.
+  # A gateway profile stays one candidate with no account: the accounts do not
+  # change its quota, so its launch account is chosen outside this ranking.
   def expand($c):
-    if ($accts[0][$c.harness] // null) != null and ($c.gateway // null) != null then
-      $c + {account: $accts[0][$c.harness].entries[0].account}
-    elif ($accts[0][$c.harness] // null) != null then ($accts[0][$c.harness].entries[] | $c + {account: .account})
+    if ($accts[0][$c.harness] // null) != null and ($c.gateway // null) == null then ($accts[0][$c.harness].entries[] | $c + {account: .account})
     else $c end;
   def evaluate_all($use): [$use[] | expand(.) | evaluate(.)];
   # A rule floor on a provider whose runner declares accounts holds when any
@@ -902,6 +897,9 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         + (if ($unranked | length) > 0 then
              {unranked_note: "\($unranked | length) eligible candidate(s) unranked (\([$unranked[].provider] | unique | join(", ")))"}
            else {} end)
+        + (if ($best.profile.gateway // null) != null and ($accts[0][$best.profile.harness] // null) != null then
+             {account_note: "gateway launch still needs --account <declared \($best.profile.harness) account>; its quota does not rank the accounts, so choose a usable one separately"}
+           else {} end)
       end
     end
   end') || emit_error "resolution failed"
@@ -920,6 +918,7 @@ TEXT=$(jq -r '
   (if .note then "  note: \(.note | flat)" else empty end),
   (if .preferred_provider then "  preferred_provider: \(.preferred_provider | flat)" else empty end),
   (if .unranked_note then "  note: \(.unranked_note | flat)" else empty end),
+  (if .account_note then "  note: \(.account_note | flat)" else empty end),
   (.candidates[]? | "  candidate: \(.profile.harness | flat):\(show(.profile.model))"
       + (if .profile.gateway then "  gateway=\(.profile.gateway | flat)" else "" end)
       + (if .provider then "  provider=\(.provider | flat)" else "" end)
