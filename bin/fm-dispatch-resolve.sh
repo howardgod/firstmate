@@ -796,9 +796,8 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
       end
     end;
   # A runner with a declared account list is one candidate per declared entry.
-  # A gateway profile spends another vendor quota, so it never expands.
   def expand($c):
-    if ($c.gateway // null) == null and ($accts[0][$c.harness] // null) != null then ($accts[0][$c.harness].entries[] | $c + {account: .account})
+    if ($accts[0][$c.harness] // null) != null then ($accts[0][$c.harness].entries[] | $c + {account: .account})
     else $c end;
   def evaluate_all($use): [$use[] | expand(.) | evaluate(.)];
   # A rule floor on a provider whose runner declares accounts holds when any
