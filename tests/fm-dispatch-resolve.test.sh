@@ -2260,6 +2260,29 @@ assert_not_contains "$out" "'fable'" "the rule's fable profile is not offered on
 rm -f "$HOME_DIR/config/claude-accounts"
 pass "a rule-level floor on a declared-account runner is judged on every declared account"
 
+# A gateway profile spends the proxied vendor's quota, not a Claude account's,
+# so under declared Claude accounts it stays one candidate ranked on the ambient
+# row of its declared provider (codex 40%, -0.85), outranks the native Claude
+# accounts (-2.1 and -1.5), and its profile line names the first declared
+# account only because fm-spawn needs one for a Claude launch.
+run_accounts true
+jq '.rules[3].use = [
+      {harness:"claude",model:"gpt-6-sol",effort:"high",provider:"codex",gateway:"cliproxy"},
+      {harness:"claude",model:"sonnet",effort:"high"}]' "$BASE_RULES" > "$RULES"
+printf 'ordinary\n%s\n' "$SECOND_CLAUDE" > "$HOME_DIR/config/claude-accounts"
+acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
+acct_quota "$SECOND_CLAUDE" claude 30 -1.5
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "a gateway profile under declared Claude accounts exits 0"
+assert_contains "$out" '  status: clear' "a gateway profile under declared Claude accounts resolves clear"
+assert_contains "$out" "  profile: --harness 'claude' --model 'gpt-6-sol' --effort 'high' --gateway 'cliproxy' --gateway-provider 'codex' --account 'ordinary'" \
+  "the gateway wins on its vendor's row and names the first declared account for the launch"
+[ "$(printf '%s\n' "$out" | grep -c 'candidate: claude:gpt-6-sol')" -eq 1 ] || fail "the gateway profile expanded into one candidate per Claude account"
+printf '%s\n' "$out" | grep 'candidate: claude:gpt-6-sol' | grep -q 'remaining=40%  spendPriority=-0.85' ||
+  fail "the gateway candidate is not ranked on the ambient codex row"
+rm -f "$HOME_DIR/config/claude-accounts"
+pass "a gateway profile under declared Claude accounts is one candidate ranked on its vendor's quota"
+
 # The Codex list expands the same way, bound to each CODEX_HOME's own reading.
 cp "$ACCT_RULES" "$RULES"
 jq '.rules[3].use = [

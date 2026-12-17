@@ -44,7 +44,7 @@ It never removes this skill's authority, and its `ambiguous`, `escalate`, and `e
 
 ## Declared account lists
 
-When the home declares `config/claude-accounts` or `config/codex-accounts`, each candidate on that runner is one candidate per declared account, and the spawn needs the chosen account as `--account <entry>`.
+When the home declares `config/claude-accounts` or `config/codex-accounts`, each candidate on that runner is one candidate per declared account (a Claude gateway profile excepted; `docs/configuration.md` "Declared account lists"), and the spawn needs the chosen account as `--account <entry>`.
 The opt-in typed resolver does this expansion itself: its per-account candidate lines and the `--account` on its `clear` profile line are the result, so there is nothing further to measure or choose for it.
 Do the rest of this section when the resolver is off, returns anything but `clear`, or the home declares the shared-quota opt-out, which measures no account.
 Measure them with `bin/fm-claude-account-quota.sh [--model <model>]` or `bin/fm-codex-account-quota.sh [--model <model>]` instead of the default TOON's single `claude` or `codex` row, which reads only the ambient account; `bin/fm-account-quota-lib.sh` owns the per-account read and output.
