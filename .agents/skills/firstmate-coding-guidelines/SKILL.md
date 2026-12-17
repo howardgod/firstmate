@@ -10,8 +10,8 @@ metadata:
 # firstmate-coding-guidelines
 
 Load this before changing firstmate's shared, tracked material, as defined by `AGENTS.md` section 1.
-It exists because conditional detail added inline to `AGENTS.md`, instead of routed to its right home, inflates the instruction surface every session loads.
-Applying the rules below on every change keeps that growth in check.
+It exists because `AGENTS.md` grows whenever conditional detail is added inline instead of routed to its right home.
+Applying the rules below on every change is what keeps that from happening again.
 
 ## Knowledge-placement decision tree
 
@@ -114,7 +114,7 @@ Run `bin/fm-doc-audience-check.sh`; it enforces classification, README setup rou
 
 Never configure a deterministic suite-walk `commands.test` in any repository's no-mistakes config, whether it selects the full suite, changed tests, a family, or a fixed script list.
 Targeted validation belongs to the no-mistakes evidence path, while CI owns broad deterministic regression coverage.
-The cost is large: a pinned walk of 75-162 scripts took about 33 minutes per validation, against about 4 minutes for targeted validation.
+A pinned suite walk makes every validation round many times slower than the targeted path (measured at 32.7 against 3.6 minutes per validation).
 
 ## Repo style rules
 
