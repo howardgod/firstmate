@@ -1205,11 +1205,9 @@ test_home_summary_pending_landing() {
   printf 'fm-pr-poll-retirement-v1\nreview\ngithub\nhttps://github.com/example/alpha/pull/42\ngithub.com\nexample/alpha\n42\n%064d\n%064d\n1:2\n1:3\n%064d\n1:4\nmerged\n' \
     0 0 0 > "$home/state/review.pr-poll-retirement"
   chmod 600 "$home/state/review.pr-poll-retirement"
-  # The newer PR is registered the way bin/fm-pr-check.sh records one, so the
-  # no-mistakes ready report is accepted on its recorded forge head.
-  sed -i.bak 's#^pr=.*#pr=https://github.com/example/alpha/pull/43#' "$home/state/review.meta"
-  rm -f "$home/state/review.meta.bak"
-  printf 'pr_head=%s\n' "$head" >> "$home/state/review.meta"
+  # The record still names PR 42. The pipeline pushed the newer PR's head, so
+  # the no-mistakes ready report for PR 43 is accepted on that pushed ref.
+  git -C "$repo" update-ref refs/remotes/origin/topic "$head"
   printf 'done: PR https://github.com/example/alpha/pull/43 checks green\n' > "$home/state/review.status"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
   printf '%s' "$out" | jq -e '
