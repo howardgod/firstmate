@@ -1173,6 +1173,8 @@ test_home_summary_pending_landing() {
     printf 'done: complete\n' > "$home/state/$id.status"
   done
   printf 'mode=no-mistakes\npr=https://github.com/example/alpha/pull/42\n' >> "$home/state/review.meta"
+  # A no-mistakes ship's done is accepted only as its pipeline's ready report.
+  printf 'done: PR https://github.com/example/alpha/pull/42 checks green\n' > "$home/state/review.status"
   printf 'done: ready in branch topic\n' > "$home/state/local-ship.status"
   printf 'mode=local-only\nbranch=topic\n' >> "$home/state/local-ship.meta"
   PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-home-summary-refresh.sh" \
@@ -1190,7 +1192,7 @@ test_home_summary_pending_landing() {
     .invalidity == {kind:"terminal_in_flight",ids:["review"]} and (.reason | contains("review=failed"))
   ' >/dev/null || fail "a recorded PR must not suppress a failure: $out"
 
-  printf 'done: complete\n' > "$home/state/review.status"
+  printf 'done: PR https://github.com/example/alpha/pull/42 checks green\n' > "$home/state/review.status"
   git -C "$repo" checkout -q main
   git -C "$repo" merge -q --ff-only topic
   printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\nexample/alpha\n42\n' > "$home/state/review.pr-poll-merge-notified"
@@ -1203,7 +1205,12 @@ test_home_summary_pending_landing() {
   printf 'fm-pr-poll-retirement-v1\nreview\ngithub\nhttps://github.com/example/alpha/pull/42\ngithub.com\nexample/alpha\n42\n%064d\n%064d\n1:2\n1:3\n%064d\n1:4\nmerged\n' \
     0 0 0 > "$home/state/review.pr-poll-retirement"
   chmod 600 "$home/state/review.pr-poll-retirement"
-  printf 'done: PR https://github.com/example/alpha/pull/43\n' > "$home/state/review.status"
+  # The newer PR is registered the way bin/fm-pr-check.sh records one, so the
+  # no-mistakes ready report is accepted on its recorded forge head.
+  sed -i.bak 's#^pr=.*#pr=https://github.com/example/alpha/pull/43#' "$home/state/review.meta"
+  rm -f "$home/state/review.meta.bak"
+  printf 'pr_head=%s\n' "$head" >> "$home/state/review.meta"
+  printf 'done: PR https://github.com/example/alpha/pull/43 checks green\n' > "$home/state/review.status"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
   printf '%s' "$out" | jq -e '
     .invalidity == {kind:"terminal_in_flight",ids:["local-ship"]}
